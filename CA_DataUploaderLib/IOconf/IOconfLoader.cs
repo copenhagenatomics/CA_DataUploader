@@ -8,6 +8,7 @@ namespace CA_DataUploaderLib.IOconf
         private readonly List<(string rowType, Func<string, int, IOconfRow> loader)> Loaders =
         [
             ("LoopName", (r, l) => new IOconfLoopName(r, l)),
+            (IOconfLoopServer.TypeName, (r, l) => new IOconfLoopServer(r, l)),
             ("Account", (r, l) => new IOconfAccount(r, l)),
             (IOconfSamplingRates.TypeName, (r, l) => new IOconfSamplingRates(r, l)),
             ("Map", (r, l) => new IOconfMap(r, l)),

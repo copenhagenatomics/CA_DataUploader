@@ -117,6 +117,8 @@ namespace CA_DataUploaderLib.IOconf
         }
 
         private IOconfLoopName GetLoopConfig() => GetEntries<IOconfLoopName>().SingleOrDefault() ?? IOconfLoopName.Default;
+        /// <remarks>a LoopServer-line overrules the server in the LoopName-line</remarks>
+        private string GetLoopServerConfig() => GetEntries<IOconfLoopServer>().SingleOrDefault()?.Server ?? GetLoopConfig().Server;
 
         public ConnectionInfo GetConnectionInfo()
         {
@@ -124,7 +126,7 @@ namespace CA_DataUploaderLib.IOconf
             {
                 var loopConfig = GetLoopConfig();
                 var account = ((IOconfAccount)Table.Single(x => x.GetType() == typeof(IOconfAccount)));
-                return new ConnectionInfo(loopConfig.Name, loopConfig.Server, account.Name, account.Email, account.Password);
+                return new ConnectionInfo(loopConfig.Name, GetLoopServerConfig(), account.Name, account.Email, account.Password);
             }
             catch (Exception ex)
             {
@@ -133,7 +135,7 @@ namespace CA_DataUploaderLib.IOconf
         }
 
         public string GetLoopName() => GetLoopConfig().Name;
-        public string GetLoopServer() => GetLoopConfig().Server;
+        public string GetLoopServer() => GetLoopServerConfig();
 
         public int GetVectorUploadDelay() => GetEntries<IOconfSamplingRates>().SingleOrDefault()?.VectorUploadDelay ?? 1000;
         public int GetMainLoopDelay() => GetEntries<IOconfSamplingRates>().SingleOrDefault()?.MainLoopDelay ?? 100;
