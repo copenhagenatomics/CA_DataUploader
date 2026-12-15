@@ -490,6 +490,8 @@ namespace CA_DataUploaderLib
 
                 try
                 {
+                    if (board.HandleCalibrationResponse(line))
+                        continue;
                     if (multilineMessageReceiver.HandleLine(line))
                         continue;
 

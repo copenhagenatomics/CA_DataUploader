@@ -9,12 +9,16 @@ namespace CA_DataUploaderLib.IOconf
         private IOconfMap? _map;
 
         public IOconfInput(string row, int lineNum, string type) : this(row, lineNum, type, true, BoardSettings.Default) { }
-        public IOconfInput(string row, int lineNum, string type, bool parsePortRequired, BoardSettings boardSettings) : base(row, lineNum, type)
+        public IOconfInput(string row, int lineNum, string type, bool parsePortRequired, BoardSettings boardSettings)
+            : this(row, lineNum, type, parsePortRequired, boardSettings, 2) { }
+        protected IOconfInput(string row, int lineNum, string type, bool parsePortRequired, BoardSettings boardSettings, int boxNameIndex) : base(row, lineNum, type)
         {
             Format = $"{type};Name;BoxName;[port number]";
             var list = ToList();
-            (HasPort, Skip, PortNumber) = GetPort(row, type, parsePortRequired, list);
-            BoxName = list[2];
+            if (list.Count <= boxNameIndex)
+                throw new FormatException($"{type}: missing box name: {row}");
+            (HasPort, Skip, PortNumber) = GetPort(row, type, parsePortRequired, list, boxNameIndex + 1);
+            BoxName = list[boxNameIndex];
             BoardStateName = BaseSensorBox.GetBoxStateName(BoxName);
             _boardSettings = boardSettings;
         }
@@ -56,16 +60,16 @@ namespace CA_DataUploaderLib.IOconf
         protected bool HasPort { get; }
         public bool Upload { get; init; } = true;
 
-        private static (bool hasPort, bool skip, int port) GetPort(string row, string type, bool parsePortRequired, List<string> list)
+        private static (bool hasPort, bool skip, int port) GetPort(string row, string type, bool parsePortRequired, List<string> list, int portIndex = 3)
         {
-            if (list.Count > 3 && int.TryParse(list[3], out var port))
+            if (list.Count > portIndex && int.TryParse(list[portIndex], out var port))
             {
                 if (port < 1) throw new FormatException($"{type}: port numbers must start at 1 {row}");
                 return (true, false, port);
             }
             else if (parsePortRequired)
                 throw new FormatException($"{type}: wrong port number: {row}");
-            else if (list.Count > 3 && "skip".Equals(list[3], StringComparison.InvariantCultureIgnoreCase))
+            else if (list.Count > portIndex && "skip".Equals(list[portIndex], StringComparison.InvariantCultureIgnoreCase))
                 return (false, true, 1);
             else
                 return (false, false, 1);

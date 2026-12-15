@@ -1,0 +1,99 @@
+using System;
+using System.Linq;
+using CA_DataUploaderLib;
+using CA_DataUploaderLib.IOconf;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace UnitTests
+{
+    [TestClass]
+    public class IOconfTemperatureProbeTests
+    {
+        [TestMethod]
+        [DataRow("TypeB", 0)]
+        [DataRow("TypeE", 1)]
+        [DataRow("TypeJ", 2)]
+        [DataRow("TypeK", 3)]
+        [DataRow("TypeN", 4)]
+        [DataRow("TypeR", 5)]
+        [DataRow("TypeS", 6)]
+        [DataRow("TypeT", 7)]
+        [DataRow("Pt100", 8)]
+        [DataRow("Pt1000", 9)]
+        public void ModernCalibrationUsesConfiguredProbeType(string type, int id)
+        {
+            bool rtd = id >= 8;
+            var conf = new IOconfFile(["Map; 1234567890; tm", rtd
+                ? $"{type}; sensor; 1.2; tm; 1"
+                : $"{type}; sensor; tm; 1"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard("1.16.0", rtd ? "1" : "0", "CAL 1,0.000000,0,3 2,0,0,3"));
+            Assert.IsNotNull(map.Board);
+            Assert.AreEqual($"CAL 1,{(rtd ? "1.2" : "0")},0,{id} 2,0,0,3", map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        [DataRow("-1")]
+        [DataRow("NaN")]
+        [DataRow("Infinity")]
+        [DataRow("0,5")]
+        public void RejectsInvalidLeadResistance(string resistance) =>
+            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", $"Pt100; sensor; {resistance}; tm; 1"]));
+
+        [TestMethod]
+        public void RejectsMixedProbeFamilies() =>
+            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeK; one; tm; 1", "Pt100; two; 0; tm; 2"]));
+
+        [TestMethod]
+        public void RejectsNewProbeOnNonProbePort() =>
+            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 11"]));
+
+        [TestMethod]
+        [DataRow("TypeB; sensor; tm; all")]
+        [DataRow("Pt100; sensor; 0; tm; all")]
+        public void RejectsAllForNewProbeTypes(string row) =>
+            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", row]));
+
+        [TestMethod]
+        [DataRow("TypeK")]
+        [DataRow("TypeJ")]
+        public void LegacyAllRemainsSupported(string type)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", $"{type}; sensor; tm; all"]);
+            Assert.IsTrue(conf.GetTemp().Single().AllJunction);
+        }
+
+        [TestMethod]
+        [DataRow("1.15.0", "0", "CAL 1,0.0000412760,0.0000407300")]
+        [DataRow("1.16.0", "1", "CAL 1,0,0,3")]
+        [DataRow(null, null, null)]
+        public void UnsupportedNewProbeDisconnectsBoard(string? version, string? subtype, string? calibration)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 1"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(version, subtype, calibration));
+            Assert.IsNull(map.Board);
+        }
+
+        [TestMethod]
+        public void LegacyTypeJStillUsesOriginalCalibration()
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 1"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard("1.15.0", "0", "CAL 1,0.0000412760,0.0000407300"));
+            Assert.IsNotNull(map.Board);
+            StringAssert.Contains(map.BoardSettings.Calibration!, "1,0.0000579530,0.0000521360");
+        }
+
+        private sealed class TestBoard : Board
+        {
+            public TestBoard(string? version, string? subtype, string? calibration) : base("test", null)
+            {
+                SerialNumber = "1234567890";
+                SoftwareVersion = version;
+                SubProductType = subtype;
+                Calibration = calibration;
+            }
+        }
+    }
+}

@@ -6,6 +6,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO.Pipelines;
 using System.IO.Ports;
 using System.Linq;
@@ -56,6 +57,9 @@ namespace CA_DataUploaderLib
         private readonly IConnection port;
         private readonly Dependencies dependencies;
         private PipeReader? pipeReader;
+        private readonly object calibrationTimerLock = new();
+        private ITimer? calibrationWriteTimer;
+        private long calibrationTimerGeneration;
         public delegate bool TryReadLineDelegate(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)]out string? line);
         private TryReadLineDelegate TryReadLine;
         private static readonly string[] _newLineCharacters = ["\r\n", "\r", "\n"];
@@ -90,6 +94,11 @@ namespace CA_DataUploaderLib
                     {
                         if (board.TrySetMap(ioconfMap))
                         {
+                            if (board.Closed || ioconfMap.Board != board)
+                            {
+                                didMap = true;
+                                break;
+                            }
                             if (didMap)
                             {
                                 await ioconfMap.ForceDisconnectBoard();
@@ -124,7 +133,8 @@ namespace CA_DataUploaderLib
         private async Task<string?> UpdateCalibration(BoardSettings configSettings)
         {
             string? newCalibration = configSettings.Calibration;
-            if (newCalibration == default || Calibration == newCalibration)
+            if (newCalibration == default || Calibration == newCalibration ||
+                (configSettings.CompareCalibrationNumerically && CalibrationsEqual(Calibration, newCalibration)))
                 return default; // ignore if there is no calibration in configuration or if the board already had the expected configuration
             if (Calibration == default && configSettings.SkipCalibrationWhenHeaderIsMissing)
             {
@@ -132,11 +142,127 @@ namespace CA_DataUploaderLib
                 return default;
             }
 
-            var calibrationMessage = $"Replaced board calibration '{Calibration}' with '{newCalibration}";
-            dependencies.LogInfo(LogID.A, $"{calibrationMessage}' - {ToShortDescription()}");
+            var calibrationMessage = $"Starting board calibration update from '{Calibration}' to '{newCalibration}'";
+            dependencies.LogInfo(LogID.A, $"{calibrationMessage} - {ToShortDescription()}");
             await SafeWriteLine(newCalibration, CancellationToken.None);
+            await SafeWriteLine("CAL w", CancellationToken.None);
             UpdatedCalibration = newCalibration;
+            if (SupportsCalibrationResponses(SoftwareCompileDate))
+            {
+                StartCalibrationWriteTimer();
+                await WaitForCalibrationResponses(newCalibration);
+            }
             return calibrationMessage;
+        }
+
+        internal static bool SupportsCalibrationResponses(string? compileDate) =>
+            DateTime.TryParseExact(compileDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            && date >= new DateTime(2026, 11, 2);
+
+        private static bool CalibrationsEqual(string? left, string right)
+        {
+            if (left is null) return false;
+            var a = left.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var b = right.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (a.Length == 0 || a.Length != b.Length || a[0] != "CAL" || b[0] != "CAL") return false;
+            for (int i = 1; i < a.Length; i++)
+            {
+                var x = a[i].Split(',');
+                var y = b[i].Split(',');
+                if (x.Length != y.Length) return false;
+                for (int j = 0; j < x.Length; j++)
+                    if (!double.TryParse(x[j], NumberStyles.Float, CultureInfo.InvariantCulture, out var xv) ||
+                        !double.TryParse(y[j], NumberStyles.Float, CultureInfo.InvariantCulture, out var yv) || xv != yv)
+                        return false;
+            }
+            return true;
+        }
+
+        private async Task WaitForCalibrationResponses(string calibration)
+        {
+            var ports = calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1)
+                .Select(p => p.Split(',')[0]).ToHashSet(StringComparer.Ordinal);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500), dependencies.TimeProvider);
+            try
+            {
+                while (ports.Count > 0)
+                {
+                    var line = await SafeReadLine(timeout.Token);
+                    var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                    if (IsPortCalibrationResponse(line) && ports.Remove(parts[1]))
+                        LogCalibrationResult(line, parts[2] == "success");
+                    else if (HandleCalibrationResponse(line))
+                        continue;
+                    else
+                        dependencies.LogInfo(LogID.A, $"Unexpected board response '{line}' - {ToShortDescription()}");
+                }
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                dependencies.LogError(LogID.A, $"Timed out waiting for calibration responses for ports {string.Join(", ", ports)} - {ToShortDescription()}");
+            }
+        }
+
+        private static bool IsPortCalibrationResponse(string line)
+        {
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length == 3 && parts[0] == "CAL" && int.TryParse(parts[1], out _) &&
+                (parts[2] == "success" || parts[2] == "failed");
+        }
+
+        private void StartCalibrationWriteTimer()
+        {
+            lock (calibrationTimerLock)
+            {
+                calibrationWriteTimer?.Dispose();
+                var generation = ++calibrationTimerGeneration;
+                calibrationWriteTimer = dependencies.TimeProvider.CreateTimer(_ =>
+                {
+                    lock (calibrationTimerLock)
+                    {
+                        if (calibrationWriteTimer == null || generation != calibrationTimerGeneration) return;
+                        calibrationWriteTimer.Dispose();
+                        calibrationWriteTimer = null;
+                        dependencies.LogError(LogID.A, $"Timed out waiting for calibration flash write - {ToShortDescription()}");
+                    }
+                }, null, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private void StopCalibrationWriteTimer()
+        {
+            lock (calibrationTimerLock)
+            {
+                calibrationTimerGeneration++;
+                calibrationWriteTimer?.Dispose();
+                calibrationWriteTimer = null;
+            }
+        }
+
+        internal bool HandleCalibrationResponse(string line)
+        {
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 3 || parts[0] != "CAL" ||
+                (parts[2] != "success" && parts[2] != "failed") ||
+                (parts[1] != "w" && !int.TryParse(parts[1], out _)))
+                return false;
+            if (SupportsCalibrationResponses(SoftwareCompileDate))
+            {
+                if (parts[1] == "w")
+                {
+                    StopCalibrationWriteTimer();
+                    LogCalibrationResult(parts[2] == "success" ? "Calibration completed" : "Calibration flash write failed", parts[2] == "success");
+                }
+                else
+                    LogCalibrationResult(line, parts[2] == "success");
+            }
+            return true;
+        }
+
+        private void LogCalibrationResult(string message, bool success)
+        {
+            if (success) dependencies.LogInfo(LogID.A, $"{message} - {ToShortDescription()}");
+            else dependencies.LogError(LogID.A, $"{message} - {ToShortDescription()}");
         }
 
         public async Task<string> SafeReadLine(CancellationToken token) => await RunWaitingForAnyOngoingReconnect(ReadLine, token);
@@ -144,6 +270,7 @@ namespace CA_DataUploaderLib
 
         public async Task SafeClose(CancellationToken token)
         {
+            StopCalibrationWriteTimer();
             using var _ = await _reconnectionLock.AcquireWriterLock(token);
             if (pipeReader != null)
                 await pipeReader.CompleteAsync();
@@ -169,6 +296,7 @@ namespace CA_DataUploaderLib
         /// </remarks>
         public async Task<(bool, string)> SafeReopen(CancellationToken token)
         {
+            StopCalibrationWriteTimer();
             string reconnectedLine;
             try
             {

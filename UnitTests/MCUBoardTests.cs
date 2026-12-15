@@ -17,6 +17,16 @@ namespace UnitTests
     public class MCUBoardTests
     {
         [TestMethod]
+        [DataRow("2026-11-01", false)]
+        [DataRow("2026-11-02", true)]
+        [DataRow("2027-01-01", true)]
+        [DataRow("2026-11-2", false)]
+        [DataRow("02/11/2026", false)]
+        [DataRow(null, false)]
+        public void CalibrationResponseSupportRequiresExactCompileDate(string? date, bool supported) =>
+            Assert.AreEqual(supported, MCUBoard.SupportsCalibrationResponses(date));
+
+        [TestMethod]
         public async Task Processes4SingleValueLines()
         {//note the memorystream used in this test in reality simulates reading already read data before a disconnect,
          //which means this can't reproduce behaviors where logic waits for data since reads from the pipe either get any data 
