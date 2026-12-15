@@ -33,6 +33,7 @@ namespace UnitTests
 
             var board = (MCUBoard)mapper.McuBoards.Single();
             CollectionAssert.AreEqual(new[] { "Serial", "CAL 1,0,0,2", "CAL w" }, connection.Writes);
+            Assert.AreEqual("CAL 1,0,0,2", board.UpdatedCalibration);
             var flash = await board.SafeReadLine(CancellationToken.None);
             Assert.AreEqual("CAL w success", flash);
             Assert.IsTrue(board.HandleCalibrationResponse(flash));
@@ -73,6 +74,7 @@ namespace UnitTests
             var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection);
             var board = (MCUBoard)mapper.McuBoards.Single();
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("CAL 1 failed"))), Times.Once);
+            Assert.AreEqual("CAL 1,0,0,3", board.UpdatedCalibration);
             Assert.IsTrue(board.HandleCalibrationResponse(await board.SafeReadLine(CancellationToken.None)));
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("flash write failed"))), Times.Once);
             Assert.AreEqual("1,2", await board.SafeReadLine(CancellationToken.None));
@@ -85,6 +87,7 @@ namespace UnitTests
             var connection = new TestConnection { Response = "" };
             var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection);
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration responses"))), Times.Once);
+            Assert.AreEqual("CAL 1,0,0,3", ((MCUBoard)mapper.McuBoards.Single()).UpdatedCalibration);
             await ((MCUBoard)mapper.McuBoards.Single()).SafeClose(CancellationToken.None);
         }
 
@@ -157,9 +160,50 @@ namespace UnitTests
             var (mapper, _, _, logger, _) = await Detect("TypeJ; first; tm; 1", connection, extraRow: "TypeJ; second; tm; 2");
             var board = (MCUBoard)mapper.McuBoards.Single();
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("CAL 1 failed"))), Times.Once);
+            Assert.AreEqual("CAL 1,0,0,3 2,0,0,2", board.UpdatedCalibration);
             Assert.AreEqual("CAL w success", await board.SafeReadLine(CancellationToken.None));
             Assert.AreEqual("1,2", await board.SafeReadLine(CancellationToken.None));
             await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task MissingPortKeepsPreviousCalibrationForThatPort()
+        {
+            var connection = new TestConnection {
+                Calibration = "CAL 1,0,0,3 2,0,0,3",
+                Response = "CAL 2 success\n"
+            };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; first; tm; 1", connection, extraRow: "TypeJ; second; tm; 2");
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            Assert.AreEqual("CAL 1,0,0,3 2,0,0,2", board.UpdatedCalibration);
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration responses"))), Times.Once);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task PartialConfirmationKeepsUnchangedValuesAsText()
+        {
+            var connection = new TestConnection {
+                Calibration = "CAL 1,old,opaque,value 2,other,opaque,value",
+                Response = "CAL 1 failed\nCAL 2 success\n"
+            };
+            var (mapper, _, _, _, _) = await Detect("TypeJ; first; tm; 1", connection, extraRow: "TypeJ; second; tm; 2");
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            Assert.AreEqual("CAL 1,old,opaque,value 2,0,0,2", board.UpdatedCalibration);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        [DataRow("TypeJ; sensor; tm; 1")]
+        [DataRow("TypeB; sensor; tm; 1")]
+        public async Task MissingCalibrationHeaderLeavesBoardConnectedAndLogsError(string row)
+        {
+            var connection = new TestConnection { Calibration = null };
+            var (mapper, conf, _, logger, _) = await Detect(row, connection);
+            CollectionAssert.AreEqual(new[] { "Serial" }, connection.Writes);
+            Assert.IsNotNull(conf.GetMap().Single().Board);
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("No calibration header detected") && s.Contains("not sent"))), Times.Once);
+            await ((MCUBoard)mapper.McuBoards.Single()).SafeClose(CancellationToken.None);
         }
 
         [TestMethod]
@@ -196,7 +240,7 @@ namespace UnitTests
             private readonly Pipe pipe = new();
             public List<string> Writes { get; } = [];
             public string CompileDate { get; init; } = "2026-11-02";
-            public string Calibration { get; init; } = "CAL 1,0,0,3";
+            public string? Calibration { get; init; } = "CAL 1,0,0,3";
             public string Response { get; init; } = "CAL 1 success\nCAL w success\n1,2\n";
             public int ReadTimeout { get; set; }
             public bool IsOpen { get; private set; }
@@ -208,7 +252,7 @@ namespace UnitTests
             {
                 Writes.Add(msg);
                 if (msg == "Serial")
-                    Write($"Serial Number: 1234567890\nProduct Type: Temperature\nSub Product Type: 0\nCompile Date: {CompileDate}\nSoftware Version: 1.16.0\nPCB version: 5.2\nCalibration: {Calibration}\n42\n");
+                    Write($"Serial Number: 1234567890\nProduct Type: Temperature\nSub Product Type: 0\nCompile Date: {CompileDate}\nSoftware Version: 1.16.0\nPCB version: 5.2\n{(Calibration is null ? "" : $"Calibration: {Calibration}\n")}42\n");
                 else if (msg == "CAL w")
                     Write(Response);
             }

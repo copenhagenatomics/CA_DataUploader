@@ -29,7 +29,7 @@ namespace UnitTests
             var map = conf.GetMap().Single();
             map.SetBoard(new TestBoard("1.16.0", rtd ? "1" : "0", "CAL 1,0.000000,0,3 2,0,0,3"));
             Assert.IsNotNull(map.Board);
-            Assert.AreEqual($"CAL 1,{(rtd ? "1.2" : "0")},0,{id} 2,0,0,3", map.BoardSettings.Calibration);
+            Assert.AreEqual($"CAL 1,{(rtd ? "1.2" : "0")},0,{id} 2,0,0,{(rtd ? 8 : 3)}", map.BoardSettings.Calibration);
         }
 
         [TestMethod]
@@ -66,13 +66,44 @@ namespace UnitTests
         [TestMethod]
         [DataRow("1.15.0", "0", "CAL 1,0.0000412760,0.0000407300")]
         [DataRow("1.16.0", "1", "CAL 1,0,0,3")]
-        [DataRow(null, null, null)]
         public void UnsupportedNewProbeDisconnectsBoard(string? version, string? subtype, string? calibration)
         {
             var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 1"]);
             var map = conf.GetMap().Single();
             map.SetBoard(new TestBoard(version, subtype, calibration));
             Assert.IsNull(map.Board);
+        }
+
+        [TestMethod]
+        [DataRow(null)]
+        [DataRow("commit-hash")]
+        public void ModernFormatDoesNotRequireFirmwareVersion(string? version)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 2"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(version, "0", "CAL 1,old,values,here 2,old,values,here"));
+            Assert.AreEqual("CAL 1,0,0,3 2,0,0,0", map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        [DataRow("CAL 1,0,0,3 2,0,0")]
+        [DataRow("CAL 1,0")]
+        public void UnrecognizedHeaderDoesNotGenerateCalibration(string header)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeK; sensor; tm; 1"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard("1.16.0", "0", header));
+            Assert.IsNotNull(map.Board);
+            Assert.IsNull(map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        public void MissingHeaderKeepsNewProbeBoardConnected()
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 1"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, null, null));
+            Assert.IsNotNull(map.Board);
         }
 
         [TestMethod]

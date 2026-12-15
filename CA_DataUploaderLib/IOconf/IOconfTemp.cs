@@ -2,11 +2,14 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace CA_DataUploaderLib.IOconf
 {
     public class IOconfTemp : IOconfInput
     {
+        private static readonly Regex LegacyCalibrationFormat = new(@"^CAL(?: +[1-9][0-9]*,[^,\s]+,[^,\s]+)+$", RegexOptions.CultureInvariant);
+        private static readonly Regex ModernCalibrationFormat = new(@"^CAL(?: +[1-9][0-9]*,[^,\s]+,[^,\s]+,[^,\s]+)+$", RegexOptions.CultureInvariant);
         public const string TypeKName = "TypeK";
         public const string TypeJName = "TypeJ";
         public bool AllJunction { get; }
@@ -82,9 +85,19 @@ namespace CA_DataUploaderLib.IOconf
             var probes = settings.Assigned.ToArray();
             if (probes.Length == 0)
                 return;
-            var calibration = board.Calibration?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var modern = calibration is { Length: > 1 } && calibration[0] == "CAL" &&
-                calibration.Skip(1).All(p => p.Split(',').Length == 4);
+            if (string.IsNullOrEmpty(board.Calibration))
+            {
+                settings.Calibration = settings.LegacyCalibration;
+                return; // MCUBoard reports the missing header and skips the calibration write.
+            }
+
+            var modern = ModernCalibrationFormat.IsMatch(board.Calibration);
+            if (!modern && !LegacyCalibrationFormat.IsMatch(board.Calibration))
+            {
+                settings.Calibration = null;
+                CALog.LogErrorAndConsoleLn(LogID.A, $"Unrecognized temperature calibration header on {map.BoxName}; calibration was not sent.");
+                return;
+            }
 
             if ((!modern && probes.Any(p => !p.IsLegacyType)) ||
                 (modern && (probes[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
@@ -100,33 +113,25 @@ namespace CA_DataUploaderLib.IOconf
                 return;
             }
 
-            var ports = new Dictionary<string, string[]>();
-            foreach (var entry in calibration!.Skip(1))
+            var ports = board.Calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Skip(1).Select(entry => entry[..entry.IndexOf(',')]).ToArray();
+            if (ports.Distinct().Count() != ports.Length)
             {
-                var fields = entry.Split(',');
-                if (!int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port < 1 ||
-                    !fields.Skip(1).All(f => double.TryParse(f, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && double.IsFinite(value)) ||
-                    !ports.TryAdd(fields[0], fields))
-                {
-                    CALog.LogErrorAndConsoleLn(LogID.A, $"Invalid calibration header on {map.BoxName}; disconnecting board.");
-                    map.ForceDisconnectBoard().GetAwaiter().GetResult();
-                    return;
-                }
+                settings.Calibration = null;
+                CALog.LogErrorAndConsoleLn(LogID.A, $"Duplicate temperature calibration ports on {map.BoxName}; calibration was not sent.");
+                return;
             }
-            foreach (var (port, probe) in settings.Probes)
+            var configured = settings.Probes.ToDictionary(pair => pair.Key.ToString(CultureInfo.InvariantCulture), pair => pair.Value);
+            if (configured.Keys.Any(port => !ports.Contains(port)))
             {
-                var key = port.ToString(CultureInfo.InvariantCulture);
-                if (!ports.TryGetValue(key, out var fields))
-                {
-                    CALog.LogErrorAndConsoleLn(LogID.A, $"Calibration for port {port} is missing on {map.BoxName}; disconnecting board.");
-                    map.ForceDisconnectBoard().GetAwaiter().GetResult();
-                    return;
-                }
-                fields[1] = probe._leadResistance.ToString("G", CultureInfo.InvariantCulture);
-                fields[2] = "0";
-                fields[3] = probe._probeType.ToString(CultureInfo.InvariantCulture);
+                CALog.LogErrorAndConsoleLn(LogID.A, $"Configured temperature port is missing from calibration on {map.BoxName}; disconnecting board.");
+                map.ForceDisconnectBoard().GetAwaiter().GetResult();
+                return;
             }
-            settings.Calibration = "CAL " + string.Join(' ', calibration!.Skip(1).Select(p => string.Join(',', ports[p.Split(',')[0]])));
+            settings.Calibration = "CAL " + string.Join(' ', ports.Select(port =>
+                configured.TryGetValue(port, out var probe)
+                    ? $"{port},{probe._leadResistance.ToString("G", CultureInfo.InvariantCulture)},0,{probe._probeType}"
+                    : $"{port},0,0,{(probes[0].IsRtd ? 8 : 3)}"));
         }
 
         private sealed class TemperatureSettings : BoardSettings

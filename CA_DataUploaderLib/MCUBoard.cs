@@ -134,24 +134,25 @@ namespace CA_DataUploaderLib
         private async Task<string?> UpdateCalibration(BoardSettings configSettings)
         {
             string? newCalibration = configSettings.Calibration;
-            if (newCalibration == default || Calibration == newCalibration)
-                return default; // ignore if there is no calibration in configuration or if the board already had the expected configuration
-            if (Calibration == default && configSettings.SkipCalibrationWhenHeaderIsMissing)
+            if (newCalibration != default && string.IsNullOrEmpty(Calibration) && configSettings.SkipCalibrationWhenHeaderIsMissing)
             {
-                dependencies.LogInfo(LogID.A, $"Skipped detected board without calibration support - {ToShortDescription()}");
+                dependencies.LogError(LogID.A, $"No calibration header detected; calibration was not sent - {ToShortDescription()}");
                 return default;
             }
+            if (newCalibration == default || Calibration == newCalibration)
+                return default; // ignore if there is no calibration in configuration or if the board already had the expected configuration
 
             var calibrationMessage = $"Starting board calibration update from '{Calibration}' to '{newCalibration}'";
             dependencies.LogInfo(LogID.A, $"{calibrationMessage} - {ToShortDescription()}");
             await SafeWriteLine(newCalibration, CancellationToken.None);
             await SafeWriteLine("CAL w", CancellationToken.None);
-            UpdatedCalibration = newCalibration;
             if (SupportsCalibrationResponses(SoftwareCompileDate))
             {
                 calibrationWritePending = true;
                 await WaitForCalibrationResponses(newCalibration);
             }
+            else
+                UpdatedCalibration = newCalibration;
             return calibrationMessage;
         }
 
@@ -161,8 +162,20 @@ namespace CA_DataUploaderLib
 
         private async Task WaitForCalibrationResponses(string calibration)
         {
-            var ports = calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1)
+            var requested = calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (requested.Length == 0 || requested[0] != "CAL")
+            {
+                UpdatedCalibration = calibration;
+                return;
+            }
+            var ports = requested.Skip(1)
                 .Select(p => p.Split(',')[0]).ToHashSet(StringComparer.Ordinal);
+            if (ports.Count != requested.Length - 1)
+            {
+                dependencies.LogError(LogID.A, $"Cannot track duplicate calibration ports - {ToShortDescription()}");
+                return;
+            }
+            var succeeded = new HashSet<string>(StringComparer.Ordinal);
             using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500), dependencies.TimeProvider);
             try
             {
@@ -171,7 +184,11 @@ namespace CA_DataUploaderLib
                     var line = await SafeReadLine(timeout.Token);
                     var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
                     if (IsPortCalibrationResponse(line) && ports.Remove(parts[1]))
+                    {
+                        if (parts[2] == "success")
+                            succeeded.Add(parts[1]);
                         LogCalibrationResult(line, parts[2] == "success");
+                    }
                     else if (HandleCalibrationResponse(line))
                         continue;
                     else
@@ -181,6 +198,29 @@ namespace CA_DataUploaderLib
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
                 dependencies.LogError(LogID.A, $"Timed out waiting for calibration responses for ports {string.Join(", ", ports)} - {ToShortDescription()}");
+            }
+            if (requested.Length > 1 && succeeded.Count == requested.Length - 1)
+                UpdatedCalibration = calibration;
+            else if (succeeded.Count > 0)
+            {
+                var previous = UpdatedCalibration?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (requested[0] != "CAL" || previous is not { Length: > 1 } || previous[0] != "CAL")
+                {
+                    dependencies.LogError(LogID.A, $"Cannot report partially confirmed calibration without per-port calibration header - {ToShortDescription()}");
+                    return;
+                }
+                var replacements = requested.Skip(1)
+                    .Where(entry => succeeded.Contains(entry.Split(',')[0]))
+                    .ToDictionary(entry => entry.Split(',')[0]);
+                for (int i = 1; i < previous.Length; i++)
+                {
+                    var port = previous[i].Split(',')[0];
+                    if (replacements.Remove(port, out var replacement))
+                        previous[i] = replacement;
+                }
+                UpdatedCalibration = string.Join(' ', previous);
+                if (replacements.Count > 0)
+                    dependencies.LogError(LogID.A, $"Cannot report confirmed calibration for ports absent from the previous header: {string.Join(", ", replacements.Keys)} - {ToShortDescription()}");
             }
         }
 

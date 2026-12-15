@@ -45,6 +45,8 @@ Thermocouples require board subtype 0; RTDs require subtype 1 or 2. Do not mix
 thermocouples and RTDs on one board. Existing TypeK and TypeJ configurations
 remain compatible with older boards. The legacy `all` option is deprecated for
 TypeK and TypeJ and is not supported for the other probe types.
+When updating calibration on a new-format temperature board, unconfigured ports
+are set to Type K or Pt100 with zero lead resistance, according to board subtype.
 
 ## How to Debug your system. 
 
