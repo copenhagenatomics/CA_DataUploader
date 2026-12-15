@@ -61,7 +61,7 @@ namespace UnitTests
         [TestMethod]
         public async Task DisconnectsUnsupportedBoardBeforeSendingCalibration()
         {
-            var (mapper, conf, connection, _, _) = await Detect("Pt100; sensor; 0; tm; 1");
+            var (mapper, conf, connection, _, _) = await Detect("Pt100; sensor; tm; 1; 0");
             CollectionAssert.AreEqual(new[] { "Serial" }, connection.Writes);
             Assert.IsNull(conf.GetMap().Single().Board);
             Assert.IsFalse(connection.IsOpen);

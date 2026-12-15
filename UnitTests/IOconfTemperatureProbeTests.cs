@@ -24,7 +24,7 @@ namespace UnitTests
         {
             bool rtd = id >= 8;
             var conf = new IOconfFile(["Map; 1234567890; tm", rtd
-                ? $"{type}; sensor; 1.2; tm; 1"
+                ? $"{type}; sensor; tm; 1; 1.2"
                 : $"{type}; sensor; tm; 1"]);
             var map = conf.GetMap().Single();
             map.SetBoard(new TestBoard("1.16.0", rtd ? "1" : "0", "CAL 1,0.000000,0,3 2,0,0,3"));
@@ -38,11 +38,15 @@ namespace UnitTests
         [DataRow("Infinity")]
         [DataRow("0,5")]
         public void RejectsInvalidLeadResistance(string resistance) =>
-            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", $"Pt100; sensor; {resistance}; tm; 1"]));
+            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", $"Pt100; sensor; tm; 1; {resistance}"]));
+
+        [TestMethod]
+        public void RejectsMissingLeadResistance() =>
+            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "Pt100; sensor; tm; 1"]));
 
         [TestMethod]
         public void RejectsMixedProbeFamilies() =>
-            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeK; one; tm; 1", "Pt100; two; 0; tm; 2"]));
+            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeK; one; tm; 1", "Pt100; two; tm; 2; 0"]));
 
         [TestMethod]
         public void RejectsNewProbeOnNonProbePort() =>
@@ -50,7 +54,7 @@ namespace UnitTests
 
         [TestMethod]
         [DataRow("TypeB; sensor; tm; all")]
-        [DataRow("Pt100; sensor; 0; tm; all")]
+        [DataRow("Pt100; sensor; tm; all; 0")]
         public void RejectsAllForNewProbeTypes(string row) =>
             Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", row]));
 

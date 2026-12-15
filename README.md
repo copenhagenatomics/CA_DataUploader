@@ -38,7 +38,7 @@ See [Alerts configuration](https://github.com/copenhagenatomics/CA_DataUploader/
 Configure thermocouples as `TypeK; temperature; tm01; 1`. Supported types are
 `TypeB`, `TypeE`, `TypeJ`, `TypeK`, `TypeN`, `TypeR`, `TypeS`, and `TypeT`.
 Configure RTDs with their nonnegative lead resistance in ohms, for example
-`Pt100; temperature; 1.2; tm02; 1` or `Pt1000; temperature; 0.5; tm02; 2`.
+`Pt100; temperature; tm02; 1; 1.2` or `Pt1000; temperature; tm02; 2; 0.5`.
 
 The new probe types require temperature-board firmware 1.16.0 or newer.
 Thermocouples require board subtype 0; RTDs require subtype 1 or 2. Do not mix

@@ -26,18 +26,17 @@ namespace CA_DataUploaderLib.IOconf
         private bool IsLegacyType => _probeType is 2 or 3;
 
         private IOconfTemp(string row, int lineNum, string type, int probeType) :
-            base(row, lineNum, type, false, new TemperatureSettings(), probeType >= 8 ? 3 : 2)
+            base(row, lineNum, type, false, new TemperatureSettings())
         {
             _probeType = probeType;
-            Format = IsRtd ? $"{type};Name;LeadResistance;BoxName;PortNumber" : $"{type};Name;BoxName;PortNumber";
+            Format = IsRtd ? $"{type};Name;BoxName;PortNumber;LeadResistance" : $"{type};Name;BoxName;PortNumber";
             var list = ToList();
-            if (IsRtd && (!double.TryParse(list[2], NumberStyles.Float, CultureInfo.InvariantCulture, out _leadResistance)
+            if (IsRtd && (list.Count <= 4 || !double.TryParse(list[4], NumberStyles.Float, CultureInfo.InvariantCulture, out _leadResistance)
                 || !double.IsFinite(_leadResistance) || _leadResistance < 0))
                 throw new FormatException($"{type}: lead resistance must be a nonnegative finite number: {row}");
             if (Skip)
                 return;
-            var portIndex = IsRtd ? 4 : 3;
-            if (list.Count > portIndex && list[portIndex].Equals("all", StringComparison.InvariantCultureIgnoreCase))
+            if (list.Count > 3 && list[3].Equals("all", StringComparison.InvariantCultureIgnoreCase))
             {
                 if (!IsLegacyType)
                     throw new FormatException($"{type}: all is not supported: {row}");
