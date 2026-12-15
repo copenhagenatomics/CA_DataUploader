@@ -60,6 +60,7 @@ namespace CA_DataUploaderLib
         private readonly object calibrationTimerLock = new();
         private ITimer? calibrationWriteTimer;
         private long calibrationTimerGeneration;
+        private bool calibrationWritePending;
         public delegate bool TryReadLineDelegate(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)]out string? line);
         private TryReadLineDelegate TryReadLine;
         private static readonly string[] _newLineCharacters = ["\r\n", "\r", "\n"];
@@ -148,7 +149,7 @@ namespace CA_DataUploaderLib
             UpdatedCalibration = newCalibration;
             if (SupportsCalibrationResponses(SoftwareCompileDate))
             {
-                StartCalibrationWriteTimer();
+                calibrationWritePending = true;
                 await WaitForCalibrationResponses(newCalibration);
             }
             return calibrationMessage;
@@ -190,11 +191,12 @@ namespace CA_DataUploaderLib
                 (parts[2] == "success" || parts[2] == "failed");
         }
 
-        private void StartCalibrationWriteTimer()
+        internal void StartCalibrationWriteTimer()
         {
             lock (calibrationTimerLock)
             {
-                calibrationWriteTimer?.Dispose();
+                if (!calibrationWritePending || calibrationWriteTimer != null)
+                    return;
                 var generation = ++calibrationTimerGeneration;
                 calibrationWriteTimer = dependencies.TimeProvider.CreateTimer(_ =>
                 {
@@ -203,6 +205,7 @@ namespace CA_DataUploaderLib
                         if (calibrationWriteTimer == null || generation != calibrationTimerGeneration) return;
                         calibrationWriteTimer.Dispose();
                         calibrationWriteTimer = null;
+                        calibrationWritePending = false;
                         dependencies.LogError(LogID.A, $"Timed out waiting for calibration flash write - {ToShortDescription()}");
                     }
                 }, null, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
@@ -214,6 +217,7 @@ namespace CA_DataUploaderLib
             lock (calibrationTimerLock)
             {
                 calibrationTimerGeneration++;
+                calibrationWritePending = false;
                 calibrationWriteTimer?.Dispose();
                 calibrationWriteTimer = null;
             }

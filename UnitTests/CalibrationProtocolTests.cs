@@ -94,9 +94,11 @@ namespace UnitTests
             var time = new FakeTimeProvider();
             var connection = new TestConnection { Response = "CAL 1 success\n" };
             var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            board.StartCalibrationWriteTimer();
             time.Advance(TimeSpan.FromSeconds(5));
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Once);
-            await ((MCUBoard)mapper.McuBoards.Single()).SafeClose(CancellationToken.None);
+            await board.SafeClose(CancellationToken.None);
         }
 
         [TestMethod]
@@ -105,7 +107,41 @@ namespace UnitTests
             var time = new FakeTimeProvider();
             var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", time: time);
             var board = (MCUBoard)mapper.McuBoards.Single();
+            board.StartCalibrationWriteTimer();
             Assert.IsTrue(board.HandleCalibrationResponse(await board.SafeReadLine(CancellationToken.None)));
+            time.Advance(TimeSpan.FromSeconds(5));
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task DelayedNormalReadingDoesNotCauseFalseFlashTimeout()
+        {
+            var time = new FakeTimeProvider();
+            var connection = new TestConnection { Response = "CAL 1 success\n1,2\nCAL w success\n3,4\n" };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+
+            time.Advance(TimeSpan.FromMinutes(1));
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
+            board.StartCalibrationWriteTimer();
+            Assert.AreEqual("1,2", await board.SafeReadLine(CancellationToken.None));
+            Assert.IsTrue(board.HandleCalibrationResponse(await board.SafeReadLine(CancellationToken.None)));
+            Assert.AreEqual("3,4", await board.SafeReadLine(CancellationToken.None));
+            time.Advance(TimeSpan.FromSeconds(5));
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task FlashResponseDuringPortConfirmationDoesNotStartTimeout()
+        {
+            var time = new FakeTimeProvider();
+            var connection = new TestConnection { Response = "CAL w success\nCAL 1 success\n" };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+
+            board.StartCalibrationWriteTimer();
             time.Advance(TimeSpan.FromSeconds(5));
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
             await board.SafeClose(CancellationToken.None);

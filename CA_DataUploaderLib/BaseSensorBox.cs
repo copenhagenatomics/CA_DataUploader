@@ -464,6 +464,7 @@ namespace CA_DataUploaderLib
         ///<returns><c>false</c> if a board disconnect was detected</returns>
         private async Task ReadSensors(MCUBoard board, string boxName, SensorSample.InputBased[] targetSamples, CancellationToken token)
         {
+            board.StartCalibrationWriteTimer();
             var lastValidReadTime = _cmd.Time.GetTimestamp();
             // we need to allow some extra time to avoid too aggressive reporting of boards not giving data, no particular reason for it being 50%.
             var timeBetweenReads = TimeSpan.FromMilliseconds(board.ConfigSettings.MillisecondsBetweenReads * 1.5);
