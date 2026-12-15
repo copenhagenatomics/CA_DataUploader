@@ -97,7 +97,6 @@ namespace CA_DataUploaderLib.IOconf
             if (!modern)
             {
                 settings.Calibration = settings.LegacyCalibration;
-                settings.CompareCalibrationNumerically = false;
                 return;
             }
 
@@ -128,7 +127,6 @@ namespace CA_DataUploaderLib.IOconf
                 fields[3] = probe._probeType.ToString(CultureInfo.InvariantCulture);
             }
             settings.Calibration = "CAL " + string.Join(' ', calibration!.Skip(1).Select(p => string.Join(',', ports[p.Split(',')[0]])));
-            settings.CompareCalibrationNumerically = true;
         }
 
         private sealed class TemperatureSettings : BoardSettings

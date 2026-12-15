@@ -112,15 +112,6 @@ namespace UnitTests
         }
 
         [TestMethod]
-        public async Task EquivalentNumericalCalibrationDoesNotWrite()
-        {
-            var connection = new TestConnection { Calibration = "CAL 1,0.000000,0.00,3.0" };
-            var (mapper, _, _, _, _) = await Detect("TypeK; sensor; tm; 1", connection);
-            CollectionAssert.AreEqual(new[] { "Serial" }, connection.Writes);
-            await ((MCUBoard)mapper.McuBoards.Single()).SafeClose(CancellationToken.None);
-        }
-
-        [TestMethod]
         public async Task WaitsForEveryPortAndLeavesNextLineUnread()
         {
             var connection = new TestConnection {

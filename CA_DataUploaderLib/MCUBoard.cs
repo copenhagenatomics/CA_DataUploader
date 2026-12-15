@@ -133,8 +133,7 @@ namespace CA_DataUploaderLib
         private async Task<string?> UpdateCalibration(BoardSettings configSettings)
         {
             string? newCalibration = configSettings.Calibration;
-            if (newCalibration == default || Calibration == newCalibration ||
-                (configSettings.CompareCalibrationNumerically && CalibrationsEqual(Calibration, newCalibration)))
+            if (newCalibration == default || Calibration == newCalibration)
                 return default; // ignore if there is no calibration in configuration or if the board already had the expected configuration
             if (Calibration == default && configSettings.SkipCalibrationWhenHeaderIsMissing)
             {
@@ -158,25 +157,6 @@ namespace CA_DataUploaderLib
         internal static bool SupportsCalibrationResponses(string? compileDate) =>
             DateTime.TryParseExact(compileDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
             && date >= new DateTime(2026, 11, 2);
-
-        private static bool CalibrationsEqual(string? left, string right)
-        {
-            if (left is null) return false;
-            var a = left.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            var b = right.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (a.Length == 0 || a.Length != b.Length || a[0] != "CAL" || b[0] != "CAL") return false;
-            for (int i = 1; i < a.Length; i++)
-            {
-                var x = a[i].Split(',');
-                var y = b[i].Split(',');
-                if (x.Length != y.Length) return false;
-                for (int j = 0; j < x.Length; j++)
-                    if (!double.TryParse(x[j], NumberStyles.Float, CultureInfo.InvariantCulture, out var xv) ||
-                        !double.TryParse(y[j], NumberStyles.Float, CultureInfo.InvariantCulture, out var yv) || xv != yv)
-                        return false;
-            }
-            return true;
-        }
 
         private async Task WaitForCalibrationResponses(string calibration)
         {
