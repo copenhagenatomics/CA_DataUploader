@@ -113,11 +113,41 @@ namespace UnitTests
         [TestMethod]
         public void LegacyTypeJStillUsesOriginalCalibration()
         {
-            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 1"]);
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 2"]);
             var map = conf.GetMap().Single();
             map.SetBoard(new TestBoard("1.15.0", "0", "CAL 1,0.0000412760,0.0000407300"));
             Assert.IsNotNull(map.Board);
-            StringAssert.Contains(map.BoardSettings.Calibration!, "1,0.0000579530,0.0000521360");
+            var entries = map.BoardSettings.Calibration!.Split(' ');
+            Assert.AreEqual(11, entries.Length);
+            Assert.AreEqual("1,0.0000412760,0.0000407300", entries[1]);
+            Assert.AreEqual("2,0.0000579530,0.0000521360", entries[2]);
+            Assert.AreEqual("10,0.0000412760,0.0000407300", entries[10]);
+        }
+
+        [TestMethod]
+        public void RedetectionRebuildsCalibrationForBoardFormat()
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 2"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,0,0,3 2,0,0,3"));
+            Assert.AreEqual("CAL 1,0,0,3 2,0,0,2", map.BoardSettings.Calibration);
+
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,old,values"));
+            StringAssert.Contains(map.BoardSettings.Calibration!, "2,0.0000579530,0.0000521360");
+
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,0,0,3 2,0,0,3"));
+            Assert.AreEqual("CAL 1,0,0,3 2,0,0,2", map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        [DataRow("1")]
+        [DataRow("2")]
+        public void RtdDefaultsFollowDetectedSubtype(string subtype)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "Pt1000; sensor; tm; 2; 1.2"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, subtype, "CAL 2,0,0,8 1,0,0,9"));
+            Assert.AreEqual("CAL 2,1.2,0,9 1,0,0,8", map.BoardSettings.Calibration);
         }
 
         private sealed class TestBoard : Board

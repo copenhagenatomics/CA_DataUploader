@@ -64,13 +64,6 @@ namespace CA_DataUploaderLib.IOconf
             settings.Assigned.Add(this);
             if (PortNumber <= 10)
                 settings.Probes[PortNumber] = this;
-            if (IsLegacyType && PortNumber <= 10)
-            {
-                var legacy = settings.LegacyCalibration.Split(' ');
-                var coefficients = _probeType == 2 ? "0.0000579530,0.0000521360" : "0.0000412760,0.0000407300";
-                legacy[PortNumber] = $"{PortNumber},{coefficients}";
-                settings.Calibration = settings.LegacyCalibration = string.Join(' ', legacy);
-            }
             if (!settings.Registered)
             {
                 settings.Registered = true;
@@ -86,7 +79,7 @@ namespace CA_DataUploaderLib.IOconf
                 return;
             if (string.IsNullOrEmpty(board.Calibration))
             {
-                settings.Calibration = settings.LegacyCalibration;
+                settings.Calibration = BuildLegacyCalibration(settings.Assigned);
                 return; // MCUBoard reports the missing header and skips the calibration write.
             }
 
@@ -108,7 +101,7 @@ namespace CA_DataUploaderLib.IOconf
             }
             if (!modern)
             {
-                settings.Calibration = settings.LegacyCalibration;
+                settings.Calibration = BuildLegacyCalibration(settings.Assigned);
                 return;
             }
 
@@ -127,23 +120,36 @@ namespace CA_DataUploaderLib.IOconf
                 map.ForceDisconnectBoard().GetAwaiter().GetResult();
                 return;
             }
-            settings.Calibration = "CAL " + string.Join(' ', ports.Select(port =>
-                configured.TryGetValue(port, out var probe)
-                    ? $"{port},{probe._leadResistance.ToString("G", CultureInfo.InvariantCulture)},0,{probe._probeType}"
-                    : $"{port},0,0,{(probes[0].IsRtd ? 8 : 3)}"));
+            var defaultType = board.SubProductType == "0" ? 3 : 8;
+            var calibration = ports.Select(port => $"{port},0,0,{defaultType}").ToArray();
+            for (var i = 0; i < ports.Length; i++)
+            {
+                if (configured.TryGetValue(ports[i], out var probe))
+                    calibration[i] = $"{ports[i]},{probe._leadResistance.ToString("G", CultureInfo.InvariantCulture)},0,{probe._probeType}";
+            }
+            settings.Calibration = "CAL " + string.Join(' ', calibration);
+        }
+
+        private static string BuildLegacyCalibration(IEnumerable<IOconfTemp> probes)
+        {
+            var calibration = DefaultCalibrations.Split(' ');
+            foreach (var probe in probes.Where(p => p.IsLegacyType && p.PortNumber <= 10))
+            {
+                var coefficients = probe._probeType == 2 ? "0.0000579530,0.0000521360" : "0.0000412760,0.0000407300";
+                calibration[probe.PortNumber] = $"{probe.PortNumber},{coefficients}";
+            }
+            return string.Join(' ', calibration);
         }
 
         private sealed class TemperatureSettings : BoardSettings
         {
             public TemperatureSettings()
             {
-                Calibration = DefaultCalibrations;
                 SkipCalibrationWhenHeaderIsMissing = true;
             }
             public Dictionary<int, IOconfTemp> Probes { get; } = [];
             public List<IOconfTemp> Assigned { get; } = [];
             public bool Registered { get; set; }
-            public string LegacyCalibration { get; set; } = DefaultCalibrations;
         }
     }
 }
