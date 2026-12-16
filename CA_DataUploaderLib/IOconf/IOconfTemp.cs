@@ -19,7 +19,11 @@ namespace CA_DataUploaderLib.IOconf
         public static IOconfTemp NewTypeJ(string row, int lineNum) => new(row, lineNum, TypeJName, 2);
         public static IOconfTemp NewProbe(string row, int lineNum, string type, int probeType) => new(row, lineNum, type, probeType);
 
-        private static readonly string DefaultCalibrations = $"CAL {string.Join(" ", Enumerable.Range(1, 10).Select(i => $"{i},0.0000412760,0.0000407300"))}";
+        private const string LegacyTypeKCalibration = "0.0000412760,0.0000407300";
+        private const string LegacyTypeJCalibration = "0.0000579530,0.0000521360";
+        private const string ModernThermocoupleDefault = "0,0,3";
+        private const string ModernRtdDefault = "0,0,8";
+        private static readonly string DefaultLegacyCalibration = $"CAL {string.Join(" ", Enumerable.Range(1, 10).Select(i => $"{i},{LegacyTypeKCalibration}"))}";
         private readonly int _probeType;
         private readonly double _leadResistance;
         private bool IsRtd => _probeType >= 8;
@@ -120,8 +124,8 @@ namespace CA_DataUploaderLib.IOconf
                 map.ForceDisconnectBoard().GetAwaiter().GetResult();
                 return;
             }
-            var defaultType = board.SubProductType == "0" ? 3 : 8;
-            var calibration = ports.Select(port => $"{port},0,0,{defaultType}").ToArray();
+            var defaultCalibration = board.SubProductType == "0" ? ModernThermocoupleDefault : ModernRtdDefault;
+            var calibration = ports.Select(port => $"{port},{defaultCalibration}").ToArray();
             for (var i = 0; i < ports.Length; i++)
             {
                 if (configured.TryGetValue(ports[i], out var probe))
@@ -132,10 +136,10 @@ namespace CA_DataUploaderLib.IOconf
 
         private static string BuildLegacyCalibration(IEnumerable<IOconfTemp> probes)
         {
-            var calibration = DefaultCalibrations.Split(' ');
+            var calibration = DefaultLegacyCalibration.Split(' ');
             foreach (var probe in probes.Where(p => p.IsLegacyType && p.PortNumber <= 10))
             {
-                var coefficients = probe._probeType == 2 ? "0.0000579530,0.0000521360" : "0.0000412760,0.0000407300";
+                var coefficients = probe._probeType == 2 ? LegacyTypeJCalibration : LegacyTypeKCalibration;
                 calibration[probe.PortNumber] = $"{probe.PortNumber},{coefficients}";
             }
             return string.Join(' ', calibration);
