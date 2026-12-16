@@ -125,6 +125,25 @@ namespace UnitTests
         }
 
         [TestMethod]
+        public void CoefficientCalibrationAppliesConfiguredPortsInOrder()
+        {
+            var conf = new IOconfFile([
+                "Map; 1234567890; tm",
+                "TypeJ; first; tm; 1",
+                "TypeJ; last; tm; 10",
+                "TypeK; override; tm; 1"
+            ]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,old,values"));
+
+            var entries = map.BoardSettings.Calibration!.Split(' ');
+            Assert.AreEqual(11, entries.Length);
+            Assert.AreEqual("1,0.0000412760,0.0000407300", entries[1]);
+            Assert.AreEqual("2,0.0000412760,0.0000407300", entries[2]);
+            Assert.AreEqual("10,0.0000579530,0.0000521360", entries[10]);
+        }
+
+        [TestMethod]
         public void RedetectionRebuildsCalibrationForBoardFormat()
         {
             var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 2"]);

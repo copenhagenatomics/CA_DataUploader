@@ -8,8 +8,8 @@ namespace CA_DataUploaderLib.IOconf
 {
     public class IOconfTemp : IOconfInput
     {
-        private static readonly Regex LegacyCalibrationFormat = new(@"^CAL(?: +[1-9][0-9]*,[^,\s]+,[^,\s]+)+$", RegexOptions.CultureInvariant);
-        private static readonly Regex ModernCalibrationFormat = new(@"^CAL(?: +[1-9][0-9]*,[^,\s]+,[^,\s]+,[^,\s]+)+$", RegexOptions.CultureInvariant);
+        private static readonly Regex CoefficientCalibrationFormat = new(@"^CAL(?: +[1-9][0-9]*,[^,\s]+,[^,\s]+)+$", RegexOptions.CultureInvariant);
+        private static readonly Regex ProbeTypeCalibrationFormat = new(@"^CAL(?: +[1-9][0-9]*,[^,\s]+,[^,\s]+,[^,\s]+)+$", RegexOptions.CultureInvariant);
         public const string TypeKName = "TypeK";
         public const string TypeJName = "TypeJ";
         public bool AllJunction { get; }
@@ -19,15 +19,15 @@ namespace CA_DataUploaderLib.IOconf
         public static IOconfTemp NewTypeJ(string row, int lineNum) => new(row, lineNum, TypeJName, 2);
         public static IOconfTemp NewProbe(string row, int lineNum, string type, int probeType) => new(row, lineNum, type, probeType);
 
-        private const string LegacyTypeKCalibration = "0.0000412760,0.0000407300";
-        private const string LegacyTypeJCalibration = "0.0000579530,0.0000521360";
-        private const string ModernThermocoupleDefault = "0,0,3";
-        private const string ModernRtdDefault = "0,0,8";
-        private static readonly string DefaultLegacyCalibration = $"CAL {string.Join(" ", Enumerable.Range(1, 10).Select(i => $"{i},{LegacyTypeKCalibration}"))}";
+        // The coefficient format uses ten decimal places to match the board's calibration header.
+        private const string TypeKCoefficients = "0.0000412760,0.0000407300";
+        private const string TypeJCoefficients = "0.0000579530,0.0000521360";
+        private const string ThermocoupleDefault = "0,0,3";
+        private const string RtdDefault = "0,0,8";
         private readonly int _probeType;
         private readonly double _leadResistance;
         private bool IsRtd => _probeType >= 8;
-        private bool IsLegacyType => _probeType is 2 or 3;
+        private bool IsTypeJOrK => _probeType is 2 or 3;
 
         private IOconfTemp(string row, int lineNum, string type, int probeType) :
             base(row, lineNum, type, false, new TemperatureSettings())
@@ -42,7 +42,7 @@ namespace CA_DataUploaderLib.IOconf
                 return;
             if (list.Count > 3 && list[3].Equals("all", StringComparison.InvariantCultureIgnoreCase))
             {
-                if (!IsLegacyType)
+                if (!IsTypeJOrK)
                     throw new FormatException($"{type}: all is not supported: {row}");
                 CALog.LogInfoAndConsoleLn(LogID.A, $"Warning: {type} 'all' is deprecated: {row}");
                 AllJunction = true;
@@ -50,7 +50,7 @@ namespace CA_DataUploaderLib.IOconf
             }
             else if (!HasPort || PortNumber < 1 || PortNumber > 34)
                 throw new FormatException($"{type}: invalid port number: {row}");
-            else if (!IsLegacyType && PortNumber > 10)
+            else if (!IsTypeJOrK && PortNumber > 10)
                 throw new FormatException($"{type}: probe port number must be between 1 and 10: {row}");
         }
 
@@ -83,29 +83,29 @@ namespace CA_DataUploaderLib.IOconf
                 return;
             if (string.IsNullOrEmpty(board.Calibration))
             {
-                settings.Calibration = BuildLegacyCalibration(settings.Assigned);
+                settings.Calibration = BuildCoefficientCalibration(settings.Assigned);
                 return; // MCUBoard reports the missing header and skips the calibration write.
             }
 
-            var modern = ModernCalibrationFormat.IsMatch(board.Calibration);
-            if (!modern && !LegacyCalibrationFormat.IsMatch(board.Calibration))
+            var usesProbeTypes = ProbeTypeCalibrationFormat.IsMatch(board.Calibration);
+            if (!usesProbeTypes && !CoefficientCalibrationFormat.IsMatch(board.Calibration))
             {
                 settings.Calibration = null;
                 CALog.LogErrorAndConsoleLn(LogID.A, $"Unrecognized temperature calibration header on {map.BoxName}; calibration was not sent.");
                 return;
             }
 
-            if ((!modern && probes.Any(p => !p.IsLegacyType)) ||
-                (modern && (probes[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
-                (!modern && board.SubProductType is "1" or "2"))
+            if ((!usesProbeTypes && probes.Any(p => !p.IsTypeJOrK)) ||
+                (usesProbeTypes && (probes[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
+                (!usesProbeTypes && board.SubProductType is "1" or "2"))
             {
                 CALog.LogErrorAndConsoleLn(LogID.A, $"Unsupported temperature probe configuration on {map.BoxName}; disconnecting board.");
                 map.ForceDisconnectBoard().GetAwaiter().GetResult();
                 return;
             }
-            if (!modern)
+            if (!usesProbeTypes)
             {
-                settings.Calibration = BuildLegacyCalibration(settings.Assigned);
+                settings.Calibration = BuildCoefficientCalibration(settings.Assigned);
                 return;
             }
 
@@ -124,7 +124,7 @@ namespace CA_DataUploaderLib.IOconf
                 map.ForceDisconnectBoard().GetAwaiter().GetResult();
                 return;
             }
-            var defaultCalibration = board.SubProductType == "0" ? ModernThermocoupleDefault : ModernRtdDefault;
+            var defaultCalibration = board.SubProductType == "0" ? ThermocoupleDefault : RtdDefault;
             var calibration = ports.Select(port => $"{port},{defaultCalibration}").ToArray();
             for (var i = 0; i < ports.Length; i++)
             {
@@ -134,15 +134,15 @@ namespace CA_DataUploaderLib.IOconf
             settings.Calibration = "CAL " + string.Join(' ', calibration);
         }
 
-        private static string BuildLegacyCalibration(IEnumerable<IOconfTemp> probes)
+        private static string BuildCoefficientCalibration(IEnumerable<IOconfTemp> probes)
         {
-            var calibration = DefaultLegacyCalibration.Split(' ');
-            foreach (var probe in probes.Where(p => p.IsLegacyType && p.PortNumber <= 10))
+            var calibration = Enumerable.Range(1, 10).Select(i => $"{i},{TypeKCoefficients}").ToArray();
+            foreach (var probe in probes.Where(p => p.IsTypeJOrK && p.PortNumber <= 10))
             {
-                var coefficients = probe._probeType == 2 ? LegacyTypeJCalibration : LegacyTypeKCalibration;
-                calibration[probe.PortNumber] = $"{probe.PortNumber},{coefficients}";
+                var coefficients = probe._probeType == 2 ? TypeJCoefficients : TypeKCoefficients;
+                calibration[probe.PortNumber - 1] = $"{probe.PortNumber},{coefficients}";
             }
-            return string.Join(' ', calibration);
+            return "CAL " + string.Join(' ', calibration);
         }
 
         private sealed class TemperatureSettings : BoardSettings
