@@ -78,8 +78,15 @@ namespace UnitTests
             Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeK; one; tm; 1", "Pt100; two; tm; 2; 0"]));
 
         [TestMethod]
-        public void RejectsNewProbeOnNonProbePort() =>
-            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 11"]));
+        public void NewProbePortMustBeReportedByBoard()
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 11"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,0,0,3"));
+            Assert.IsNull(map.Board);
+            map.SetBoard(new TestBoard(null, "0", "CAL 11,0,0,3"));
+            Assert.AreEqual("CAL 11,0,0,0", map.BoardSettings.Calibration);
+        }
 
         [TestMethod]
         [DataRow("TypeB; sensor; tm; all")]
@@ -121,22 +128,23 @@ namespace UnitTests
         [TestMethod]
         [DataRow("CAL 1,0,0,3 2,0,0")]
         [DataRow("CAL 1,0")]
-        public void UnrecognizedHeaderDoesNotGenerateCalibration(string header)
+        [DataRow("CAL 1,0,0,3 1,0,0,3")]
+        public void UnrecognizedHeaderDisconnectsBoard(string header)
         {
             var conf = new IOconfFile(["Map; 1234567890; tm", "TypeK; sensor; tm; 1"]);
             var map = conf.GetMap().Single();
             map.SetBoard(new TestBoard("1.16.0", "0", header));
-            Assert.IsNotNull(map.Board);
+            Assert.IsNull(map.Board);
             Assert.IsNull(map.BoardSettings.Calibration);
         }
 
         [TestMethod]
-        public void MissingHeaderKeepsNewProbeBoardConnected()
+        public void MissingHeaderDisconnectsNewProbeBoard()
         {
             var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; sensor; tm; 1"]);
             var map = conf.GetMap().Single();
             map.SetBoard(new TestBoard(null, null, null));
-            Assert.IsNotNull(map.Board);
+            Assert.IsNull(map.Board);
         }
 
         [TestMethod]
@@ -144,7 +152,7 @@ namespace UnitTests
         {
             var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 2"]);
             var map = conf.GetMap().Single();
-            map.SetBoard(new TestBoard("1.15.0", "0", "CAL 1,0.0000412760,0.0000407300"));
+            map.SetBoard(new TestBoard("1.15.0", "0", "CAL 1,0.0000412760,0.0000407300 2,0.0000412760,0.0000407300"));
             Assert.IsNotNull(map.Board);
             var entries = map.BoardSettings.Calibration!.Split(' ');
             Assert.AreEqual(11, entries.Length);
@@ -163,7 +171,7 @@ namespace UnitTests
                 "TypeK; override; tm; 1"
             ]);
             var map = conf.GetMap().Single();
-            map.SetBoard(new TestBoard(null, "0", "CAL 1,old,values"));
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,old,values 10,old,values"));
 
             var entries = map.BoardSettings.Calibration!.Split(' ');
             Assert.AreEqual(11, entries.Length);
@@ -180,7 +188,7 @@ namespace UnitTests
             map.SetBoard(new TestBoard(null, "0", "CAL 1,0,0,3 2,0,0,3"));
             Assert.AreEqual("CAL 1,0,0,3 2,0,0,2", map.BoardSettings.Calibration);
 
-            map.SetBoard(new TestBoard(null, "0", "CAL 1,old,values"));
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,old,values 2,old,values"));
             StringAssert.Contains(map.BoardSettings.Calibration!, "2,0.0000579530,0.0000521360");
 
             map.SetBoard(new TestBoard(null, "0", "CAL 1,0,0,3 2,0,0,3"));

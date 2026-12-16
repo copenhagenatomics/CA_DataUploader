@@ -19,6 +19,20 @@ namespace CA_DataUploaderLib.IOconf
         public static IOconfTemp NewTypeJ(string row, int lineNum) => new(row, lineNum, TypeJName, 2);
         public static IOconfTemp NewProbe(string row, int lineNum, string type, int probeType) => new(row, lineNum, type, probeType);
 
+        public static void RegisterLoaders(IIOconfLoader loader)
+        {
+            loader.AddLoader(TypeKName, NewTypeK);
+            loader.AddLoader(TypeJName, NewTypeJ);
+            loader.AddLoader("TypeB", (r, l) => NewProbe(r, l, "TypeB", 0));
+            loader.AddLoader("TypeE", (r, l) => NewProbe(r, l, "TypeE", 1));
+            loader.AddLoader("TypeN", (r, l) => NewProbe(r, l, "TypeN", 4));
+            loader.AddLoader("TypeR", (r, l) => NewProbe(r, l, "TypeR", 5));
+            loader.AddLoader("TypeS", (r, l) => NewProbe(r, l, "TypeS", 6));
+            loader.AddLoader("TypeT", (r, l) => NewProbe(r, l, "TypeT", 7));
+            loader.AddLoader("Pt100", (r, l) => NewProbe(r, l, "Pt100", 8));
+            loader.AddLoader("Pt1000", (r, l) => NewProbe(r, l, "Pt1000", 9));
+        }
+
         // The coefficient format uses ten decimal places to match the board's calibration header.
         private const string TypeKCoefficients = "0.0000412760,0.0000407300";
         private const string TypeJCoefficients = "0.0000579530,0.0000521360";
@@ -50,8 +64,6 @@ namespace CA_DataUploaderLib.IOconf
             }
             else if (!HasPort || PortNumber < 1 || PortNumber > 34)
                 throw new FormatException($"{type}: invalid port number: {row}");
-            else if (!IsTypeJOrK && PortNumber > 10)
-                throw new FormatException($"{type}: probe port number must be between 1 and 10: {row}");
         }
 
         public override void ValidateDependencies(IIOconf ioconf)
@@ -62,36 +74,23 @@ namespace CA_DataUploaderLib.IOconf
 
             if (Map.BoardSettings is not TemperatureSettings settings)
                 throw new FormatException($"Incompatible board settings for temperature sensor: {Row}");
-            if (settings.Assigned.Any(p => p.IsRtd != IsRtd))
-                throw new FormatException($"Thermocouples and RTDs cannot share board {BoxName}");
-
-            settings.Assigned.Add(this);
-            if (PortNumber <= 10)
-                settings.Probes[PortNumber] = this;
-            if (!settings.Registered)
-            {
-                settings.Registered = true;
-                Map.OnBoardDetected += (_, _) => ConfigureDetectedBoard(Map, settings);
-            }
+            settings.AddProbe(this, Map);
         }
 
         private static void ConfigureDetectedBoard(IOconfMap map, TemperatureSettings settings)
         {
             var board = map.Board ?? throw new InvalidOperationException($"Missing detected board for {map.BoxName}");
             var probes = settings.Assigned.ToArray();
-            if (probes.Length == 0)
-                return;
             if (string.IsNullOrEmpty(board.Calibration))
             {
-                settings.Calibration = BuildCoefficientCalibration(settings.Assigned);
-                return; // MCUBoard reports the missing header and skips the calibration write.
+                Disconnect("Missing temperature calibration header");
+                return;
             }
 
             var usesProbeTypes = ProbeTypeCalibrationFormat.IsMatch(board.Calibration);
             if (!usesProbeTypes && !CoefficientCalibrationFormat.IsMatch(board.Calibration))
             {
-                settings.Calibration = null;
-                CALog.LogErrorAndConsoleLn(LogID.A, $"Unrecognized temperature calibration header on {map.BoxName}; calibration was not sent.");
+                Disconnect("Unrecognized temperature calibration header");
                 return;
             }
 
@@ -99,13 +98,7 @@ namespace CA_DataUploaderLib.IOconf
                 (usesProbeTypes && (probes[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
                 (!usesProbeTypes && board.SubProductType is "1" or "2"))
             {
-                CALog.LogErrorAndConsoleLn(LogID.A, $"Unsupported temperature probe configuration on {map.BoxName}; disconnecting board.");
-                map.ForceDisconnectBoard().GetAwaiter().GetResult();
-                return;
-            }
-            if (!usesProbeTypes)
-            {
-                settings.Calibration = BuildCoefficientCalibration(settings.Assigned);
+                Disconnect("Unsupported temperature probe configuration");
                 return;
             }
 
@@ -113,15 +106,20 @@ namespace CA_DataUploaderLib.IOconf
                 .Skip(1).Select(entry => entry[..entry.IndexOf(',')]).ToArray();
             if (ports.Distinct().Count() != ports.Length)
             {
-                settings.Calibration = null;
-                CALog.LogErrorAndConsoleLn(LogID.A, $"Duplicate temperature calibration ports on {map.BoxName}; calibration was not sent.");
+                Disconnect("Duplicate temperature calibration ports");
                 return;
             }
-            var configured = settings.Probes.ToDictionary(pair => pair.Key.ToString(CultureInfo.InvariantCulture), pair => pair.Value);
+            var configured = probes.Where(p => !p.IsTypeJOrK || p.PortNumber <= 10)
+                .GroupBy(p => p.PortNumber.ToString(CultureInfo.InvariantCulture))
+                .ToDictionary(g => g.Key, g => g.Last());
             if (configured.Keys.Any(port => !ports.Contains(port)))
             {
-                CALog.LogErrorAndConsoleLn(LogID.A, $"Configured temperature port is missing from calibration on {map.BoxName}; disconnecting board.");
-                map.ForceDisconnectBoard().GetAwaiter().GetResult();
+                Disconnect("Configured temperature port is missing from calibration");
+                return;
+            }
+            if (!usesProbeTypes)
+            {
+                settings.Calibration = BuildCoefficientCalibration(probes);
                 return;
             }
             var defaultCalibration = board.SubProductType == "0" ? ThermocoupleDefault : RtdDefault;
@@ -132,6 +130,13 @@ namespace CA_DataUploaderLib.IOconf
                     calibration[i] = $"{ports[i]},{probe._leadResistance.ToString("G", CultureInfo.InvariantCulture)},0,{probe._probeType}";
             }
             settings.Calibration = "CAL " + string.Join(' ', calibration);
+
+            void Disconnect(string reason)
+            {
+                settings.Calibration = null;
+                map.ForceDisconnectBoard().GetAwaiter().GetResult();
+                CALog.LogErrorAndConsoleLn(LogID.A, $"{reason} on {map.BoxName}; board disconnected.");
+            }
         }
 
         private static string BuildCoefficientCalibration(IEnumerable<IOconfTemp> probes)
@@ -151,9 +156,15 @@ namespace CA_DataUploaderLib.IOconf
             {
                 SkipCalibrationWhenHeaderIsMissing = true;
             }
-            public Dictionary<int, IOconfTemp> Probes { get; } = [];
             public List<IOconfTemp> Assigned { get; } = [];
-            public bool Registered { get; set; }
+            public void AddProbe(IOconfTemp probe, IOconfMap map)
+            {
+                if (Assigned.Any(p => p.IsRtd != probe.IsRtd))
+                    throw new FormatException($"Thermocouples and RTDs cannot share board {map.BoxName}");
+                if (Assigned.Count == 0)
+                    map.OnBoardDetected += (_, _) => ConfigureDetectedBoard(map, this);
+                Assigned.Add(probe);
+            }
         }
     }
 }

@@ -169,13 +169,23 @@ namespace CA_DataUploaderLib
                 UpdatedCalibration = calibration;
                 return;
             }
-            var ports = requested.Skip(1)
-                .Select(p => p.Split(',')[0]).ToHashSet(StringComparer.Ordinal);
-            if (ports.Count != requested.Length - 1)
+            var requestsByPort = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in requested.Skip(1))
             {
-                dependencies.LogError(LogID.A, $"Cannot track duplicate calibration ports - {ToShortDescription()}");
+                var separator = entry.IndexOf(',');
+                if (separator <= 0 || !int.TryParse(entry[..separator], out var port) || port <= 0 ||
+                    !requestsByPort.TryAdd(entry[..separator], entry))
+                {
+                    dependencies.LogError(LogID.A, $"Cannot track invalid or duplicate calibration entry '{entry}' - {ToShortDescription()}");
+                    return;
+                }
+            }
+            if (requestsByPort.Count == 0)
+            {
+                dependencies.LogError(LogID.A, $"Cannot track calibration without port entries - {ToShortDescription()}");
                 return;
             }
+            var ports = requestsByPort.Keys.ToHashSet(StringComparer.Ordinal);
             var succeeded = new HashSet<string>(StringComparer.Ordinal);
             using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500), dependencies.TimeProvider);
             try
@@ -192,7 +202,7 @@ namespace CA_DataUploaderLib
                     }
                     else if (HandleCalibrationResponse(line))
                         continue;
-                    else
+                    else if (!ConfigSettings.Parser.MatchesValuesFormat(line) && !ConfigSettings.Parser.IsExpectedNonValuesLine(line))
                         dependencies.LogInfo(LogID.A, $"Unexpected board response '{line}' - {ToShortDescription()}");
                 }
             }
@@ -201,19 +211,17 @@ namespace CA_DataUploaderLib
                 timedOutCalibrationPorts = ports;
                 dependencies.LogError(LogID.A, $"Timed out waiting for calibration responses for ports {string.Join(", ", ports)} - {ToShortDescription()}");
             }
-            if (requested.Length > 1 && succeeded.Count == requested.Length - 1)
+            if (succeeded.Count == requestsByPort.Count)
                 UpdatedCalibration = calibration;
             else if (succeeded.Count > 0)
             {
                 var previous = UpdatedCalibration?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (requested[0] != "CAL" || previous is not { Length: > 1 } || previous[0] != "CAL")
+                if (previous is not { Length: > 1 } || previous[0] != "CAL")
                 {
                     dependencies.LogError(LogID.A, $"Cannot report partially confirmed calibration without per-port calibration header - {ToShortDescription()}");
                     return;
                 }
-                var replacements = requested.Skip(1)
-                    .Where(entry => succeeded.Contains(entry.Split(',')[0]))
-                    .ToDictionary(entry => entry.Split(',')[0]);
+                var replacements = succeeded.ToDictionary(port => port, port => requestsByPort[port]);
                 for (int i = 1; i < previous.Length; i++)
                 {
                     var port = previous[i].Split(',')[0];

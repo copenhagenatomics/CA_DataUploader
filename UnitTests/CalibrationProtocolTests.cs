@@ -42,6 +42,22 @@ namespace UnitTests
         }
 
         [TestMethod]
+        public async Task IgnoresSensorLinesWhileWaitingForPortResponses()
+        {
+            var connection = new TestConnection {
+                Calibration = "CAL 1,0,0,3 2,0,0,3",
+                Response = "1,2\nCAL 2 success\n3,4\nCAL 1 success\nCAL w success\n5,6\n"
+            };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; first; tm; 1", connection, extraRow: "TypeJ; second; tm; 2");
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            Assert.AreEqual("CAL 1,0,0,2 2,0,0,2", board.UpdatedCalibration);
+            Assert.AreEqual("CAL w success", await board.SafeReadLine(CancellationToken.None));
+            Assert.AreEqual("5,6", await board.SafeReadLine(CancellationToken.None));
+            logger.Verify(l => l.LogInfo(LogID.A, It.Is<string>(s => s.Contains("Unexpected board response")), It.IsAny<string?>()), Times.Never);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
         public async Task DoesNotSendCalibrationWhenModernSettingsAlreadyMatch()
         {
             var portName = RpiVersion.IsWindows() ? "COM3" : "/dev/USB1-2-3";
@@ -213,14 +229,13 @@ namespace UnitTests
         [TestMethod]
         [DataRow("TypeJ; sensor; tm; 1")]
         [DataRow("TypeB; sensor; tm; 1")]
-        public async Task MissingCalibrationHeaderLeavesBoardConnectedAndLogsError(string row)
+        public async Task MissingCalibrationHeaderDisconnectsBoard(string row)
         {
             var connection = new TestConnection { Calibration = null };
-            var (mapper, conf, _, logger, _) = await Detect(row, connection);
+            var (_, conf, _, _, _) = await Detect(row, connection);
             CollectionAssert.AreEqual(new[] { "Serial" }, connection.Writes);
-            Assert.IsNotNull(conf.GetMap().Single().Board);
-            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("No calibration header detected") && s.Contains("not sent"))), Times.Once);
-            await ((MCUBoard)mapper.McuBoards.Single()).SafeClose(CancellationToken.None);
+            Assert.IsNull(conf.GetMap().Single().Board);
+            Assert.IsFalse(connection.IsOpen);
         }
 
         [TestMethod]

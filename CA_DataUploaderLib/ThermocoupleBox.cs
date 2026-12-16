@@ -15,19 +15,7 @@ namespace CA_DataUploaderLib
         private readonly SensorSample? _rpiGpuSample;
         private readonly SensorSample? _rpiCpuSample;
 
-        public static void RegisterSystemExtensions(IIOconfLoader loader)
-        {
-            loader.AddLoader(IOconfTemp.TypeKName, IOconfTemp.NewTypeK);
-            loader.AddLoader(IOconfTemp.TypeJName, IOconfTemp.NewTypeJ);
-            loader.AddLoader("TypeB", (r, l) => IOconfTemp.NewProbe(r, l, "TypeB", 0));
-            loader.AddLoader("TypeE", (r, l) => IOconfTemp.NewProbe(r, l, "TypeE", 1));
-            loader.AddLoader("TypeN", (r, l) => IOconfTemp.NewProbe(r, l, "TypeN", 4));
-            loader.AddLoader("TypeR", (r, l) => IOconfTemp.NewProbe(r, l, "TypeR", 5));
-            loader.AddLoader("TypeS", (r, l) => IOconfTemp.NewProbe(r, l, "TypeS", 6));
-            loader.AddLoader("TypeT", (r, l) => IOconfTemp.NewProbe(r, l, "TypeT", 7));
-            loader.AddLoader("Pt100", (r, l) => IOconfTemp.NewProbe(r, l, "Pt100", 8));
-            loader.AddLoader("Pt1000", (r, l) => IOconfTemp.NewProbe(r, l, "Pt1000", 9));
-        }
+        public static void RegisterSystemExtensions(IIOconfLoader loader) => IOconfTemp.RegisterLoaders(loader);
 
         public ThermocoupleBox(IIOconf ioconf, CommandHandler cmd) : base(cmd, "Temperatures", GetSensors(ioconf)) 
         { // these are disabled / null when RpiTemp is disabled
