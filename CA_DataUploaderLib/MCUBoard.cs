@@ -61,6 +61,7 @@ namespace CA_DataUploaderLib
         private ITimer? calibrationWriteTimer;
         private long calibrationTimerGeneration;
         private bool calibrationWritePending;
+        private HashSet<string>? timedOutCalibrationPorts;
         public delegate bool TryReadLineDelegate(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)]out string? line);
         private TryReadLineDelegate TryReadLine;
         private static readonly string[] _newLineCharacters = ["\r\n", "\r", "\n"];
@@ -197,6 +198,7 @@ namespace CA_DataUploaderLib
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
+                timedOutCalibrationPorts = ports;
                 dependencies.LogError(LogID.A, $"Timed out waiting for calibration responses for ports {string.Join(", ", ports)} - {ToShortDescription()}");
             }
             if (requested.Length > 1 && succeeded.Count == requested.Length - 1)
@@ -277,6 +279,8 @@ namespace CA_DataUploaderLib
                     StopCalibrationWriteTimer();
                     LogCalibrationResult(parts[2] == "success" ? "Calibration completed" : "Calibration flash write failed", parts[2] == "success");
                 }
+                else if (timedOutCalibrationPorts?.Remove(parts[1]) == true)
+                    dependencies.LogError(LogID.A, $"Calibration response '{line}' arrived after the detection wait; reported calibration was not updated - {ToShortDescription()}");
                 else
                     LogCalibrationResult(line, parts[2] == "success");
             }

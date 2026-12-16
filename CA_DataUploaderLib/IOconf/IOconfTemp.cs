@@ -35,11 +35,11 @@ namespace CA_DataUploaderLib.IOconf
             _probeType = probeType;
             Format = IsRtd ? $"{type};Name;BoxName;PortNumber;LeadResistance" : $"{type};Name;BoxName;PortNumber";
             var list = ToList();
+            if (Skip)
+                return;
             if (IsRtd && (list.Count <= 4 || !double.TryParse(list[4], NumberStyles.Float, CultureInfo.InvariantCulture, out _leadResistance)
                 || !double.IsFinite(_leadResistance) || _leadResistance < 0))
                 throw new FormatException($"{type}: lead resistance must be a nonnegative finite number: {row}");
-            if (Skip)
-                return;
             if (list.Count > 3 && list[3].Equals("all", StringComparison.InvariantCultureIgnoreCase))
             {
                 if (!IsTypeJOrK)

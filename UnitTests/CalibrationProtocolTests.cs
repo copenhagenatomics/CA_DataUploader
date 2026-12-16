@@ -92,6 +92,23 @@ namespace UnitTests
         }
 
         [TestMethod]
+        [DataRow("success")]
+        [DataRow("failed")]
+        public async Task LatePortResponseReportsUnchangedCalibration(string result)
+        {
+            var connection = new TestConnection { Response = "" };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            connection.Write($"CAL 1 {result}\n");
+
+            Assert.IsTrue(board.HandleCalibrationResponse(await board.SafeReadLine(CancellationToken.None)));
+            Assert.AreEqual("CAL 1,0,0,3", board.UpdatedCalibration);
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains($"CAL 1 {result}") &&
+                s.Contains("after the detection wait") && s.Contains("reported calibration was not updated"))), Times.Once);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
         public async Task MissingFlashResponseTimesOutWithoutDelayingStartup()
         {
             var time = new FakeTimeProvider();
@@ -256,7 +273,7 @@ namespace UnitTests
                 else if (msg == "CAL w")
                     Write(Response);
             }
-            private void Write(string text) => pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes(text)).AsTask().GetAwaiter().GetResult();
+            public void Write(string text) => pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes(text)).AsTask().GetAwaiter().GetResult();
         }
     }
 }

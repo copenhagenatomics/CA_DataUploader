@@ -9,6 +9,9 @@ namespace UnitTests
     [TestClass]
     public class IOconfTemperatureProbeTests
     {
+        [AssemblyInitialize]
+        public static void RegisterTemperatureRows(TestContext _) => ThermocoupleBox.RegisterSystemExtensions(IOconfFile.DefaultLoader);
+
         [TestMethod]
         [DataRow("TypeB", 0)]
         [DataRow("TypeE", 1)]
@@ -43,6 +46,32 @@ namespace UnitTests
         [TestMethod]
         public void RejectsMissingLeadResistance() =>
             Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "Pt100; sensor; tm; 1"]));
+
+        [TestMethod]
+        [DataRow("Pt100; disabled; tm; skip")]
+        [DataRow("Pt1000; disabled; tm; skip; invalid")]
+        public void SkippedRtdDoesNotRequireLeadResistance(string row)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeK; active; tm; 1", row]);
+            Assert.IsTrue(conf.GetTemp().Single(t => t.Name == "disabled").Skip);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, "0", "CAL 1,0,0,3"));
+            Assert.AreEqual("CAL 1,0,0,3", map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        public void SubsystemRegistrationLoadsAllTemperatureTypes()
+        {
+            var loader = new IOconfLoader();
+            Subsystems.RegisterIOConfAndThirdPartyBoardsProtocols(loader);
+            var types = new[] { "TypeB", "TypeE", "TypeJ", "TypeK", "TypeN", "TypeR", "TypeS", "TypeT", "Pt100", "Pt1000" };
+            foreach (var type in types)
+            {
+                var row = $"{type}; sensor; tm; 1" + (type.StartsWith("Pt", StringComparison.Ordinal) ? "; 1.2" : "");
+                var conf = new IOconfFile(loader, ["Map; 1234567890; tm", row]);
+                Assert.AreEqual(type, conf.GetTemp().Single().Type);
+            }
+        }
 
         [TestMethod]
         public void RejectsMixedProbeFamilies() =>
