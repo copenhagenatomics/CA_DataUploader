@@ -77,93 +77,94 @@ namespace CA_DataUploaderLib.IOconf
             settings.AddProbe(this, Map);
         }
 
-        private static void ConfigureDetectedBoard(IOconfMap map, TemperatureSettings settings)
-        {
-            var board = map.Board ?? throw new InvalidOperationException($"Missing detected board for {map.BoxName}");
-            var probes = settings.Assigned.ToArray();
-            if (string.IsNullOrEmpty(board.Calibration))
-            {
-                Disconnect("Missing temperature calibration header");
-                return;
-            }
-
-            var usesProbeTypes = ProbeTypeCalibrationFormat.IsMatch(board.Calibration);
-            if (!usesProbeTypes && !CoefficientCalibrationFormat.IsMatch(board.Calibration))
-            {
-                Disconnect("Unrecognized temperature calibration header");
-                return;
-            }
-
-            if ((!usesProbeTypes && probes.Any(p => !p.IsTypeJOrK)) ||
-                (usesProbeTypes && (probes[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
-                (!usesProbeTypes && board.SubProductType is "1" or "2"))
-            {
-                Disconnect("Unsupported temperature probe configuration");
-                return;
-            }
-
-            var ports = board.Calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-                .Skip(1).Select(entry => entry[..entry.IndexOf(',')]).ToArray();
-            if (ports.Distinct().Count() != ports.Length)
-            {
-                Disconnect("Duplicate temperature calibration ports");
-                return;
-            }
-            var configured = probes.Where(p => !p.IsTypeJOrK || p.PortNumber <= 10)
-                .GroupBy(p => p.PortNumber.ToString(CultureInfo.InvariantCulture))
-                .ToDictionary(g => g.Key, g => g.Last());
-            if (configured.Keys.Any(port => !ports.Contains(port)))
-            {
-                Disconnect("Configured temperature port is missing from calibration");
-                return;
-            }
-            if (!usesProbeTypes)
-            {
-                settings.Calibration = BuildCoefficientCalibration(probes);
-                return;
-            }
-            var defaultCalibration = board.SubProductType == "0" ? ThermocoupleDefault : RtdDefault;
-            var calibration = ports.Select(port => $"{port},{defaultCalibration}").ToArray();
-            for (var i = 0; i < ports.Length; i++)
-            {
-                if (configured.TryGetValue(ports[i], out var probe))
-                    calibration[i] = $"{ports[i]},{probe._leadResistance.ToString("G", CultureInfo.InvariantCulture)},0,{probe._probeType}";
-            }
-            settings.Calibration = "CAL " + string.Join(' ', calibration);
-
-            void Disconnect(string reason)
-            {
-                settings.Calibration = null;
-                map.ForceDisconnectBoard().GetAwaiter().GetResult();
-                CALog.LogErrorAndConsoleLn(LogID.A, $"{reason} on {map.BoxName}; board disconnected.");
-            }
-        }
-
-        private static string BuildCoefficientCalibration(IEnumerable<IOconfTemp> probes)
-        {
-            var calibration = Enumerable.Range(1, 10).Select(i => $"{i},{TypeKCoefficients}").ToArray();
-            foreach (var probe in probes.Where(p => p.IsTypeJOrK && p.PortNumber <= 10))
-            {
-                var coefficients = probe._probeType == 2 ? TypeJCoefficients : TypeKCoefficients;
-                calibration[probe.PortNumber - 1] = $"{probe.PortNumber},{coefficients}";
-            }
-            return "CAL " + string.Join(' ', calibration);
-        }
-
         private sealed class TemperatureSettings : BoardSettings
         {
+            private readonly List<IOconfTemp> assigned = [];
+
             public TemperatureSettings()
             {
                 SkipCalibrationWhenHeaderIsMissing = true;
             }
-            public List<IOconfTemp> Assigned { get; } = [];
+
             public void AddProbe(IOconfTemp probe, IOconfMap map)
             {
-                if (Assigned.Any(p => p.IsRtd != probe.IsRtd))
+                if (assigned.Any(p => p.IsRtd != probe.IsRtd))
                     throw new FormatException($"Thermocouples and RTDs cannot share board {map.BoxName}");
-                if (Assigned.Count == 0)
-                    map.OnBoardDetected += (_, _) => ConfigureDetectedBoard(map, this);
-                Assigned.Add(probe);
+                if (assigned.Count == 0)
+                    map.OnBoardDetected += (_, _) => ConfigureDetectedBoard(map);
+                assigned.Add(probe);
+            }
+
+            private void ConfigureDetectedBoard(IOconfMap map)
+            {
+                var board = map.Board ?? throw new InvalidOperationException($"Missing detected board for {map.BoxName}");
+                if (string.IsNullOrEmpty(board.Calibration))
+                {
+                    Disconnect("Missing temperature calibration header");
+                    return;
+                }
+
+                var usesProbeTypes = ProbeTypeCalibrationFormat.IsMatch(board.Calibration);
+                if (!usesProbeTypes && !CoefficientCalibrationFormat.IsMatch(board.Calibration))
+                {
+                    Disconnect("Unrecognized temperature calibration header");
+                    return;
+                }
+
+                if ((!usesProbeTypes && assigned.Any(p => !p.IsTypeJOrK)) ||
+                    (usesProbeTypes && (assigned[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
+                    (!usesProbeTypes && board.SubProductType is "1" or "2"))
+                {
+                    Disconnect("Unsupported temperature probe configuration");
+                    return;
+                }
+
+                var ports = board.Calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .Skip(1).Select(entry => entry[..entry.IndexOf(',')]).ToArray();
+                if (ports.Distinct().Count() != ports.Length)
+                {
+                    Disconnect("Duplicate temperature calibration ports");
+                    return;
+                }
+                var configured = assigned.Where(p => !p.IsTypeJOrK || p.PortNumber <= 10)
+                    .GroupBy(p => p.PortNumber.ToString(CultureInfo.InvariantCulture))
+                    .ToDictionary(g => g.Key, g => g.Last());
+                if (configured.Keys.Any(port => !ports.Contains(port)))
+                {
+                    Disconnect("Configured temperature port is missing from calibration");
+                    return;
+                }
+                if (!usesProbeTypes)
+                {
+                    Calibration = BuildCoefficientCalibration(assigned);
+                    return;
+                }
+                var defaultCalibration = board.SubProductType == "0" ? ThermocoupleDefault : RtdDefault;
+                var calibration = ports.Select(port => $"{port},{defaultCalibration}").ToArray();
+                for (var i = 0; i < ports.Length; i++)
+                {
+                    if (configured.TryGetValue(ports[i], out var probe))
+                        calibration[i] = $"{ports[i]},{probe._leadResistance.ToString("G", CultureInfo.InvariantCulture)},0,{probe._probeType}";
+                }
+                Calibration = "CAL " + string.Join(' ', calibration);
+
+                void Disconnect(string reason)
+                {
+                    Calibration = null;
+                    map.ForceDisconnectBoard().GetAwaiter().GetResult();
+                    CALog.LogErrorAndConsoleLn(LogID.A, $"{reason} on {map.BoxName}; board disconnected.");
+                }
+            }
+
+            private static string BuildCoefficientCalibration(IEnumerable<IOconfTemp> probes)
+            {
+                var calibration = Enumerable.Range(1, 10).Select(i => $"{i},{TypeKCoefficients}").ToArray();
+                foreach (var probe in probes.Where(p => p.IsTypeJOrK && p.PortNumber <= 10))
+                {
+                    var coefficients = probe._probeType == 2 ? TypeJCoefficients : TypeKCoefficients;
+                    calibration[probe.PortNumber - 1] = $"{probe.PortNumber},{coefficients}";
+                }
+                return "CAL " + string.Join(' ', calibration);
             }
         }
     }
