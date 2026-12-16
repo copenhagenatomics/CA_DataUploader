@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using CA_DataUploaderLib;
 using CA_DataUploaderLib.IOconf;
@@ -74,8 +75,37 @@ namespace UnitTests
         }
 
         [TestMethod]
-        public void RejectsMixedProbeFamilies() =>
-            Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeK; one; tm; 1", "Pt100; two; tm; 2; 0"]));
+        public void RejectsMixedProbeFamilies()
+        {
+            var error = Assert.Throws<FormatException>(() => new IOconfFile(["Map; 1234567890; tm", "TypeK; one; tm; 1", "Pt100; two; tm; 2; 0"]));
+            StringAssert.Contains(error.Message, "TypeK; one; tm; 1");
+            StringAssert.Contains(error.Message, "Pt100; two; tm; 2; 0");
+        }
+
+        [TestMethod]
+        [DoNotParallelize]
+        public void MissingCalibrationPortIdentifiesAffectedRows()
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; valid; tm; 1", "TypeE; missing; tm; 2"]);
+            var map = conf.GetMap().Single();
+            using var output = new StringWriter();
+            var original = Console.Out;
+            try
+            {
+                Console.SetOut(output);
+                map.SetBoard(new TestBoard(null, "0", "CAL 1,0,0,3"));
+            }
+            finally
+            {
+                Console.SetOut(original);
+            }
+
+            var message = output.ToString();
+            StringAssert.Contains(message, "Map; 1234567890; tm");
+            StringAssert.Contains(message, "TypeE; missing; tm; 2");
+            Assert.IsFalse(message.Contains("TypeB; valid; tm; 1", StringComparison.Ordinal));
+            Assert.IsNull(map.Board);
+        }
 
         [TestMethod]
         public void NewProbePortMustBeReportedByBoard()

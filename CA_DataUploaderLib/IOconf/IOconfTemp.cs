@@ -88,8 +88,9 @@ namespace CA_DataUploaderLib.IOconf
 
             public void AddProbe(IOconfTemp probe, IOconfMap map)
             {
-                if (assigned.Any(p => p.IsRtd != probe.IsRtd))
-                    throw new FormatException($"Thermocouples and RTDs cannot share board {map.BoxName}");
+                var incompatible = assigned.FirstOrDefault(p => p.IsRtd != probe.IsRtd);
+                if (incompatible != null)
+                    throw new FormatException($"Thermocouples and RTDs cannot share board {map.BoxName}. IO.conf lines:{Environment.NewLine}{incompatible.Row}{Environment.NewLine}{probe.Row}");
                 if (assigned.Count == 0)
                     map.OnBoardDetected += (_, _) => ConfigureDetectedBoard(map);
                 assigned.Add(probe);
@@ -115,7 +116,7 @@ namespace CA_DataUploaderLib.IOconf
                     (usesProbeTypes && (assigned[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
                     (!usesProbeTypes && board.SubProductType is "1" or "2"))
                 {
-                    Disconnect("Unsupported temperature probe configuration");
+                    Disconnect($"Unsupported temperature probe configuration (board subtype: {board.SubProductType ?? "unknown"})", assigned);
                     return;
                 }
 
@@ -129,9 +130,11 @@ namespace CA_DataUploaderLib.IOconf
                 var configured = assigned.Where(p => !p.IsTypeJOrK || p.PortNumber <= 10)
                     .GroupBy(p => p.PortNumber.ToString(CultureInfo.InvariantCulture))
                     .ToDictionary(g => g.Key, g => g.Last());
-                if (configured.Keys.Any(port => !ports.Contains(port)))
+                var missingPorts = assigned.Where(p => configured.ContainsKey(p.PortNumber.ToString(CultureInfo.InvariantCulture)) &&
+                    !ports.Contains(p.PortNumber.ToString(CultureInfo.InvariantCulture))).ToArray();
+                if (missingPorts.Length > 0)
                 {
-                    Disconnect("Configured temperature port is missing from calibration");
+                    Disconnect("Configured temperature port is missing from calibration", missingPorts);
                     return;
                 }
                 if (!usesProbeTypes)
@@ -148,11 +151,12 @@ namespace CA_DataUploaderLib.IOconf
                 }
                 Calibration = "CAL " + string.Join(' ', calibration);
 
-                void Disconnect(string reason)
+                void Disconnect(string reason, IEnumerable<IOconfTemp>? affected = null)
                 {
                     Calibration = null;
                     map.ForceDisconnectBoard().GetAwaiter().GetResult();
-                    CALog.LogErrorAndConsoleLn(LogID.A, $"{reason} on {map.BoxName}; board disconnected.");
+                    var rows = affected == null ? "" : Environment.NewLine + string.Join(Environment.NewLine, affected.Select(p => p.Row));
+                    CALog.LogErrorAndConsoleLn(LogID.A, $"{reason} on {map.BoxName}; board disconnected. IO.conf:{Environment.NewLine}{map.Row}{rows}");
                 }
             }
 
