@@ -101,9 +101,46 @@ namespace UnitTests
             }
 
             var message = output.ToString();
+            StringAssert.Contains(message, "IO.conf specifies temperature ports not reported in the board's calibration header");
+            StringAssert.Contains(message, "port 2 is also allowed for internal temperature");
+            StringAssert.Contains(message, "board disconnected");
             StringAssert.Contains(message, "Map; 1234567890; tm");
             StringAssert.Contains(message, "TypeE; missing; tm; 3");
             Assert.IsFalse(message.Contains("TypeB; valid; tm; 1", StringComparison.Ordinal));
+            Assert.IsNull(map.Board);
+        }
+
+        [TestMethod]
+        [DoNotParallelize]
+        [DataRow("TypeK; sensor; tm; 1", "0", null, "did not report a temperature calibration header")]
+        [DataRow("TypeK; sensor; tm; 1", "0", "CAL 1,0", "board reported an unrecognized temperature calibration header: 'CAL 1,0'")]
+        [DataRow("TypeK; sensor; tm; 1", "0", "CAL 999999999999999999999,0,0", "board reported an invalid calibration port in '999999999999999999999,0,0'")]
+        [DataRow("TypeK; sensor; tm; 1", "0", "CAL 1,0,0 1,0,0", "board reported duplicate ports in its temperature calibration header")]
+        [DataRow("TypeB; sensor; tm; 1", "0", "CAL 1,0,0", "board's reported calibration format supports only TypeJ and TypeK")]
+        [DataRow("Pt100; sensor; tm; 1; 0", "0", "CAL 1,0,0,8", "probes configured in IO.conf are incompatible with the detected board's subtype '0' (expected RTD subtype 1 or 2)")]
+        [DataRow("TypeK; sensor; tm; 1", "1", "CAL 1,0,0", "board reported RTD subtype '1' with a calibration format that supports only TypeJ and TypeK")]
+        public void DetectionErrorsIdentifySourceAndAffectedConfiguration(string row, string subtype, string? header, string expected)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", row]);
+            var map = conf.GetMap().Single();
+            using var output = new StringWriter();
+            var original = Console.Out;
+            try
+            {
+                Console.SetOut(output);
+                map.SetBoard(new TestBoard(null, subtype, header));
+            }
+            finally
+            {
+                Console.SetOut(original);
+            }
+
+            var message = output.ToString();
+            StringAssert.Contains(message, expected);
+            StringAssert.Contains(message, "board disconnected");
+            StringAssert.Contains(message, "Map; 1234567890; tm");
+            if (expected.Contains("IO.conf", StringComparison.Ordinal) || expected.Contains("only TypeJ and TypeK", StringComparison.Ordinal))
+                StringAssert.Contains(message, row);
             Assert.IsNull(map.Board);
         }
 

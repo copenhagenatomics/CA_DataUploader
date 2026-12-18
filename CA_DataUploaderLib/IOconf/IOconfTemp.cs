@@ -104,22 +104,31 @@ namespace CA_DataUploaderLib.IOconf
                 var board = map.Board ?? throw new InvalidOperationException($"Missing detected board for {map.BoxName}");
                 if (string.IsNullOrEmpty(board.Calibration))
                 {
-                    Disconnect("Missing temperature calibration header");
+                    Disconnect("The detected board did not report a temperature calibration header");
                     return;
                 }
 
                 var usesProbeTypes = ProbeTypeCalibrationFormat.IsMatch(board.Calibration);
                 if (!usesProbeTypes && !CoefficientCalibrationFormat.IsMatch(board.Calibration))
                 {
-                    Disconnect("Unrecognized temperature calibration header");
+                    Disconnect($"The detected board reported an unrecognized temperature calibration header: '{board.Calibration}'");
                     return;
                 }
 
-                if ((!usesProbeTypes && assigned.Any(p => !p.IsTypeJOrK)) ||
-                    (usesProbeTypes && (assigned[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0")) ||
-                    (!usesProbeTypes && board.SubProductType is "1" or "2"))
+                var unsupportedProbes = assigned.Where(p => !p.IsTypeJOrK).ToArray();
+                if (!usesProbeTypes && unsupportedProbes.Length > 0)
                 {
-                    Disconnect($"Unsupported temperature probe configuration (board subtype: {board.SubProductType ?? "unknown"})", assigned);
+                    Disconnect("The board's reported calibration format supports only TypeJ and TypeK probes, but IO.conf specifies other probe types", unsupportedProbes);
+                    return;
+                }
+                if (usesProbeTypes && (assigned[0].IsRtd ? board.SubProductType is not ("1" or "2") : board.SubProductType != "0"))
+                {
+                    Disconnect($"The probes configured in IO.conf are incompatible with the detected board's subtype '{board.SubProductType ?? "unknown"}' (expected {(assigned[0].IsRtd ? "RTD subtype 1 or 2" : "thermocouple subtype 0")})", assigned);
+                    return;
+                }
+                if (!usesProbeTypes && board.SubProductType is "1" or "2")
+                {
+                    Disconnect($"The detected board reported RTD subtype '{board.SubProductType}' with a calibration format that supports only TypeJ and TypeK probes", assigned);
                     return;
                 }
 
@@ -129,21 +138,21 @@ namespace CA_DataUploaderLib.IOconf
                 {
                     if (!int.TryParse(entry.AsSpan(0, entry.IndexOf(',')), NumberStyles.None, CultureInfo.InvariantCulture, out var port))
                     {
-                        Disconnect("Invalid temperature calibration port");
+                        Disconnect($"The detected board reported an invalid calibration port in '{entry}'");
                         return;
                     }
                     ports.Add(port);
                 }
                 if (ports.Distinct().Count() != ports.Count)
                 {
-                    Disconnect("Duplicate temperature calibration ports");
+                    Disconnect("The detected board reported duplicate ports in its temperature calibration header");
                     return;
                 }
                 var internalTemperaturePort = ports.Count + 1;
                 var missingPorts = assigned.Where(p => !ports.Contains(p.PortNumber) && p.PortNumber != internalTemperaturePort).ToArray();
                 if (missingPorts.Length > 0)
                 {
-                    Disconnect("Configured temperature port is missing from calibration", missingPorts);
+                    Disconnect($"IO.conf specifies temperature ports not reported in the board's calibration header; port {internalTemperaturePort} is also allowed for internal temperature", missingPorts);
                     return;
                 }
                 var configured = assigned.Where(p => ports.Contains(p.PortNumber)).ToDictionary(p => p.PortNumber);
