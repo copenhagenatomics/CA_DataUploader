@@ -33,6 +33,21 @@ Or build the source code with the .net 6 sdk installed (note to build from VS yo
 
 See [Alerts configuration](https://github.com/copenhagenatomics/CA_DataUploader/wiki/Alerts-configuration) for configuration syntax, severity levels, live channels, and event behavior.
 
+## Temperature probes
+
+Configure thermocouples as `TypeK; temperature; tm01; 1`. Supported types are
+`TypeB`, `TypeE`, `TypeJ`, `TypeK`, `TypeN`, `TypeR`, `TypeS`, and `TypeT`.
+Configure RTDs with their nonnegative lead resistance in ohms, for example
+`Pt100; temperature; tm02; 1; 1.2` or `Pt1000; temperature; tm02; 2; 0.5`.
+
+The new probe types require temperature-board firmware 1.16.0 or newer.
+Thermocouples require board subtype 0; RTDs require subtype 1 or 2. Do not mix
+thermocouples and RTDs on one board. Existing TypeK and TypeJ configurations
+remain compatible with older boards. The legacy `all` option is deprecated for
+TypeK and TypeJ and is not supported for the other probe types.
+When updating calibration on a new-format temperature board, unconfigured ports
+are set to Type K or Pt100 with zero lead resistance, according to board subtype.
+
 ## How to Debug your system. 
 
 First make sure the hardware is connected correctly. 

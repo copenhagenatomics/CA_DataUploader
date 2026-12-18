@@ -30,6 +30,7 @@ namespace CA_DataUploaderLib
         {
             ServerUploader.RegisterSystemExtensions(loader);
             Redundancy.RegisterSystemExtensions(loader);
+            ThermocoupleBox.RegisterSystemExtensions(loader);
         }
 
         public static void AddSubsystemsTo(IIOconf ioconf, CommandHandler cmdHandler)

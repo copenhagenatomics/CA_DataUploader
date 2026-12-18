@@ -15,6 +15,8 @@ namespace CA_DataUploaderLib
         private readonly SensorSample? _rpiGpuSample;
         private readonly SensorSample? _rpiCpuSample;
 
+        public static void RegisterSystemExtensions(IIOconfLoader loader) => IOconfTemp.RegisterLoaders(loader);
+
         public ThermocoupleBox(IIOconf ioconf, CommandHandler cmd) : base(cmd, "Temperatures", GetSensors(ioconf)) 
         { // these are disabled / null when RpiTemp is disabled
             _rpiGpuSample = _values.FirstOrDefault(x => IOconfRPiTemp.IsLocalGpuSensor(x.Input));

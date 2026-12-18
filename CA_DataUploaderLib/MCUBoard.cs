@@ -6,6 +6,7 @@ using System;
 using System.Buffers;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.IO.Pipelines;
 using System.IO.Ports;
 using System.Linq;
@@ -56,6 +57,9 @@ namespace CA_DataUploaderLib
         private readonly IConnection port;
         private readonly Dependencies dependencies;
         private PipeReader? pipeReader;
+        private bool calibrationWritePending;
+        private long? calibrationWriteStartedAt;
+        private HashSet<string>? timedOutCalibrationPorts;
         public delegate bool TryReadLineDelegate(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)]out string? line);
         private TryReadLineDelegate TryReadLine;
         private static readonly string[] _newLineCharacters = ["\r\n", "\r", "\n"];
@@ -90,6 +94,11 @@ namespace CA_DataUploaderLib
                     {
                         if (board.TrySetMap(ioconfMap))
                         {
+                            if (board.Closed || ioconfMap.Board != board)
+                            {
+                                didMap = true;
+                                break;
+                            }
                             if (didMap)
                             {
                                 await ioconfMap.ForceDisconnectBoard();
@@ -124,19 +133,150 @@ namespace CA_DataUploaderLib
         private async Task<string?> UpdateCalibration(BoardSettings configSettings)
         {
             string? newCalibration = configSettings.Calibration;
-            if (newCalibration == default || Calibration == newCalibration)
-                return default; // ignore if there is no calibration in configuration or if the board already had the expected configuration
-            if (Calibration == default && configSettings.SkipCalibrationWhenHeaderIsMissing)
+            if (newCalibration != default && string.IsNullOrEmpty(Calibration) && configSettings.SkipCalibrationWhenHeaderIsMissing)
             {
-                dependencies.LogInfo(LogID.A, $"Skipped detected board without calibration support - {ToShortDescription()}");
+                dependencies.LogError(LogID.A, $"No calibration header detected; calibration was not sent - {ToShortDescription()}");
                 return default;
             }
+            if (newCalibration == default || Calibration == newCalibration)
+                return default; // ignore if there is no calibration in configuration or if the board already had the expected configuration
 
-            var calibrationMessage = $"Replaced board calibration '{Calibration}' with '{newCalibration}";
-            dependencies.LogInfo(LogID.A, $"{calibrationMessage}' - {ToShortDescription()}");
+            var calibrationMessage = $"Starting board calibration update from '{Calibration}' to '{newCalibration}'";
+            dependencies.LogInfo(LogID.A, $"{calibrationMessage} - {ToShortDescription()}");
             await SafeWriteLine(newCalibration, CancellationToken.None);
-            UpdatedCalibration = newCalibration;
+            await SafeWriteLine("CAL w", CancellationToken.None);
+            if (SupportsCalibrationResponses(SoftwareCompileDate))
+            {
+                calibrationWritePending = true;
+                await WaitForCalibrationResponses(newCalibration);
+            }
+            else
+                UpdatedCalibration = newCalibration;
             return calibrationMessage;
+        }
+
+        internal static bool SupportsCalibrationResponses(string? compileDate) =>
+            DateTime.TryParseExact(compileDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            && date >= new DateTime(2026, 11, 2);
+
+        private async Task WaitForCalibrationResponses(string calibration)
+        {
+            Dictionary<string, string>? pending;
+            try
+            {
+                pending = BoardSettings.ParseCalibrationPorts(calibration);
+            }
+            catch (FormatException ex)
+            {
+                dependencies.LogError(LogID.A, $"{ex.Message} - {ToShortDescription()}");
+                return;
+            }
+            if (pending == null)
+            {
+                UpdatedCalibration = calibration;
+                return;
+            }
+            var requestedCount = pending.Count;
+            var succeeded = new Dictionary<string, string>(StringComparer.Ordinal);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500), dependencies.TimeProvider);
+            try
+            {
+                while (pending.Count > 0)
+                {
+                    var line = await SafeReadLine(timeout.Token);
+                    if (TryParseCalibrationResponse(line, out var port, out var success) && port != "w" && pending.Remove(port, out var entry))
+                    {
+                        if (success)
+                            succeeded.Add(port, entry);
+                        LogCalibrationResult(line, success);
+                    }
+                    else if (HandleCalibrationResponse(line))
+                        continue;
+                    else if (!ConfigSettings.Parser.MatchesValuesFormat(line) && !ConfigSettings.Parser.IsExpectedNonValuesLine(line))
+                        dependencies.LogInfo(LogID.A, $"Unexpected board response '{line}' - {ToShortDescription()}");
+                }
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                timedOutCalibrationPorts = pending.Keys.ToHashSet(StringComparer.Ordinal);
+                dependencies.LogError(LogID.A, $"Timed out waiting for calibration responses for ports {string.Join(", ", pending.Keys)} - {ToShortDescription()}");
+            }
+            ReportConfirmedCalibration(calibration, requestedCount, succeeded);
+        }
+
+        private void ReportConfirmedCalibration(string calibration, int requestedCount, Dictionary<string, string> succeeded)
+        {
+            if (succeeded.Count == requestedCount)
+                UpdatedCalibration = calibration;
+            else if (succeeded.Count > 0)
+            {
+                var merged = BoardSettings.MergeConfirmedCalibration(UpdatedCalibration, succeeded, out var unreported);
+                if (merged == null)
+                {
+                    dependencies.LogError(LogID.A, $"Cannot report partially confirmed calibration without per-port calibration header - {ToShortDescription()}");
+                    return;
+                }
+                UpdatedCalibration = merged;
+                if (unreported.Count > 0)
+                    dependencies.LogError(LogID.A, $"Cannot report confirmed calibration for ports absent from the previous header: {string.Join(", ", unreported)} - {ToShortDescription()}");
+            }
+        }
+
+        private static bool TryParseCalibrationResponse(string line, out string port, out bool success)
+        {
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 3 && parts[0] == "CAL" &&
+                (parts[1] == "w" || int.TryParse(parts[1], out _)) &&
+                (parts[2] == "success" || parts[2] == "failed"))
+            {
+                port = parts[1];
+                success = parts[2] == "success";
+                return true;
+            }
+            port = "";
+            success = false;
+            return false;
+        }
+
+        internal void StartCalibrationWriteCheck()
+        {
+            if (calibrationWritePending && calibrationWriteStartedAt == null)
+                calibrationWriteStartedAt = dependencies.TimeProvider.GetTimestamp();
+        }
+
+        internal void CheckCalibrationWriteTimeout()
+        {
+            if (calibrationWritePending && calibrationWriteStartedAt is long startedAt &&
+                dependencies.TimeProvider.GetElapsedTime(startedAt) >= TimeSpan.FromSeconds(5))
+            {
+                calibrationWritePending = false;
+                dependencies.LogError(LogID.A, $"Timed out waiting for calibration flash write - {ToShortDescription()}");
+            }
+        }
+
+        internal bool HandleCalibrationResponse(string line)
+        {
+            if (!TryParseCalibrationResponse(line, out var port, out var success))
+                return false;
+            if (SupportsCalibrationResponses(SoftwareCompileDate))
+            {
+                if (port == "w")
+                {
+                    calibrationWritePending = false;
+                    LogCalibrationResult(success ? "Calibration completed" : "Calibration flash write failed", success);
+                }
+                else if (timedOutCalibrationPorts?.Remove(port) == true)
+                    dependencies.LogError(LogID.A, $"Calibration response '{line}' arrived after the detection wait; reported calibration was not updated - {ToShortDescription()}");
+                else
+                    LogCalibrationResult(line, success);
+            }
+            return true;
+        }
+
+        private void LogCalibrationResult(string message, bool success)
+        {
+            if (success) dependencies.LogInfo(LogID.A, $"{message} - {ToShortDescription()}");
+            else dependencies.LogError(LogID.A, $"{message} - {ToShortDescription()}");
         }
 
         public async Task<string> SafeReadLine(CancellationToken token) => await RunWaitingForAnyOngoingReconnect(ReadLine, token);
