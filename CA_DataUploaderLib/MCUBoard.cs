@@ -193,12 +193,11 @@ namespace CA_DataUploaderLib
                 while (pending.Count > 0)
                 {
                     var line = await SafeReadLine(timeout.Token);
-                    var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                    if (IsPortCalibrationResponse(parts) && pending.Remove(parts[1], out var entry))
+                    if (TryParseCalibrationResponse(line, out var port, out var success) && port != "w" && pending.Remove(port, out var entry))
                     {
-                        if (parts[2] == "success")
-                            succeeded.Add(parts[1], entry);
-                        LogCalibrationResult(line, parts[2] == "success");
+                        if (success)
+                            succeeded.Add(port, entry);
+                        LogCalibrationResult(line, success);
                     }
                     else if (HandleCalibrationResponse(line))
                         continue;
@@ -211,6 +210,11 @@ namespace CA_DataUploaderLib
                 timedOutCalibrationPorts = pending.Keys.ToHashSet(StringComparer.Ordinal);
                 dependencies.LogError(LogID.A, $"Timed out waiting for calibration responses for ports {string.Join(", ", pending.Keys)} - {ToShortDescription()}");
             }
+            ReportConfirmedCalibration(calibration, requestedCount, succeeded);
+        }
+
+        private void ReportConfirmedCalibration(string calibration, int requestedCount, Dictionary<string, string> succeeded)
+        {
             if (succeeded.Count == requestedCount)
                 UpdatedCalibration = calibration;
             else if (succeeded.Count > 0)
@@ -233,9 +237,21 @@ namespace CA_DataUploaderLib
             }
         }
 
-        private static bool IsPortCalibrationResponse(string[] parts) =>
-            parts.Length == 3 && parts[0] == "CAL" && int.TryParse(parts[1], out _) &&
-                (parts[2] == "success" || parts[2] == "failed");
+        private static bool TryParseCalibrationResponse(string line, out string port, out bool success)
+        {
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 3 && parts[0] == "CAL" &&
+                (parts[1] == "w" || int.TryParse(parts[1], out _)) &&
+                (parts[2] == "success" || parts[2] == "failed"))
+            {
+                port = parts[1];
+                success = parts[2] == "success";
+                return true;
+            }
+            port = "";
+            success = false;
+            return false;
+        }
 
         internal void StartCalibrationWriteTimer()
         {
@@ -271,22 +287,19 @@ namespace CA_DataUploaderLib
 
         internal bool HandleCalibrationResponse(string line)
         {
-            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length != 3 || parts[0] != "CAL" ||
-                (parts[2] != "success" && parts[2] != "failed") ||
-                (parts[1] != "w" && !int.TryParse(parts[1], out _)))
+            if (!TryParseCalibrationResponse(line, out var port, out var success))
                 return false;
             if (SupportsCalibrationResponses(SoftwareCompileDate))
             {
-                if (parts[1] == "w")
+                if (port == "w")
                 {
                     StopCalibrationWriteTimer();
-                    LogCalibrationResult(parts[2] == "success" ? "Calibration completed" : "Calibration flash write failed", parts[2] == "success");
+                    LogCalibrationResult(success ? "Calibration completed" : "Calibration flash write failed", success);
                 }
-                else if (timedOutCalibrationPorts?.Remove(parts[1]) == true)
+                else if (timedOutCalibrationPorts?.Remove(port) == true)
                     dependencies.LogError(LogID.A, $"Calibration response '{line}' arrived after the detection wait; reported calibration was not updated - {ToShortDescription()}");
                 else
-                    LogCalibrationResult(line, parts[2] == "success");
+                    LogCalibrationResult(line, success);
             }
             return true;
         }

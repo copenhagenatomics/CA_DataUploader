@@ -86,7 +86,7 @@ namespace UnitTests
         [DoNotParallelize]
         public void MissingCalibrationPortIdentifiesAffectedRows()
         {
-            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; valid; tm; 1", "TypeE; missing; tm; 2"]);
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeB; valid; tm; 1", "TypeE; missing; tm; 3"]);
             var map = conf.GetMap().Single();
             using var output = new StringWriter();
             var original = Console.Out;
@@ -102,7 +102,7 @@ namespace UnitTests
 
             var message = output.ToString();
             StringAssert.Contains(message, "Map; 1234567890; tm");
-            StringAssert.Contains(message, "TypeE; missing; tm; 2");
+            StringAssert.Contains(message, "TypeE; missing; tm; 3");
             Assert.IsFalse(message.Contains("TypeB; valid; tm; 1", StringComparison.Ordinal));
             Assert.IsNull(map.Board);
         }
@@ -116,6 +116,63 @@ namespace UnitTests
             Assert.IsNull(map.Board);
             map.SetBoard(new TestBoard(null, "0", "CAL 11,0,0,3"));
             Assert.AreEqual("CAL 11,0,0,0", map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        [DataRow("TypeJ", "CAL 1,old,values 2,old,values", "CAL 1,0.0000412760,0.0000407300 2,0.0000412760,0.0000407300")]
+        [DataRow("TypeJ", "CAL 1,0,0,3 2,0,0,3", "CAL 1,0,0,3 2,0,0,3")]
+        [DataRow("TypeB", "CAL 1,0,0,3 2,0,0,3", "CAL 1,0,0,3 2,0,0,3")]
+        public void InternalTemperaturePortIsNotCalibrated(string type, string header, string expected)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", $"{type}; internal; tm; 3"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, "0", header));
+            Assert.AreEqual(expected, map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        public void TypeJOnReportedPortAboveTenIsCalibrated()
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 11"]);
+            var map = conf.GetMap().Single();
+            map.SetBoard(new TestBoard(null, "0", "CAL 11,0,0,3"));
+            Assert.AreEqual("CAL 11,0,0,2", map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        public void SupportsMoreThanThirtyFourPortsAndOneInternalTemperature()
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", "TypeJ; sensor; tm; 35", "TypeK; internal; tm; 36"]);
+            var map = conf.GetMap().Single();
+            var header = "CAL " + string.Join(' ', Enumerable.Range(1, 35).Select(p => $"{p},0,0,3"));
+            map.SetBoard(new TestBoard(null, "0", header));
+            var calibration = map.BoardSettings.Calibration!;
+            Assert.AreEqual(36, calibration.Split(' ').Length);
+            StringAssert.Contains(calibration, "35,0,0,2");
+            Assert.IsFalse(calibration.Contains("36,", StringComparison.Ordinal));
+        }
+
+        [TestMethod]
+        [DataRow(11, true)]
+        [DataRow(12, false)]
+        public void TenPortBoardAllowsOnlyOneAdditionalInternalPort(int port, bool connected)
+        {
+            var conf = new IOconfFile(["Map; 1234567890; tm", $"TypeK; internal; tm; {port}"]);
+            var map = conf.GetMap().Single();
+            var header = "CAL " + string.Join(' ', Enumerable.Range(1, 10).Select(p => $"{p},0,0,3"));
+            map.SetBoard(new TestBoard(null, "0", header));
+            Assert.AreEqual(connected, map.Board != null);
+            if (connected)
+                Assert.AreEqual(header, map.BoardSettings.Calibration);
+        }
+
+        [TestMethod]
+        public void DuplicatePortsAreRejectedDuringConfiguration()
+        {
+            var error = Assert.Throws<FormatException>(() => new IOconfFile([
+                "Map; 1234567890; tm", "TypeJ; first; tm; 1", "TypeK; second; tm; 1"]));
+            StringAssert.Contains(error.Message, "TypeJ; first; tm; 1");
+            StringAssert.Contains(error.Message, "TypeK; second; tm; 1");
         }
 
         [TestMethod]
@@ -185,29 +242,26 @@ namespace UnitTests
             map.SetBoard(new TestBoard("1.15.0", "0", "CAL 1,0.0000412760,0.0000407300 2,0.0000412760,0.0000407300"));
             Assert.IsNotNull(map.Board);
             var entries = map.BoardSettings.Calibration!.Split(' ');
-            Assert.AreEqual(11, entries.Length);
+            Assert.AreEqual(3, entries.Length);
             Assert.AreEqual("1,0.0000412760,0.0000407300", entries[1]);
             Assert.AreEqual("2,0.0000579530,0.0000521360", entries[2]);
-            Assert.AreEqual("10,0.0000412760,0.0000407300", entries[10]);
         }
 
         [TestMethod]
-        public void CoefficientCalibrationAppliesConfiguredPortsInOrder()
+        public void CoefficientCalibrationAppliesConfiguredPorts()
         {
             var conf = new IOconfFile([
                 "Map; 1234567890; tm",
                 "TypeJ; first; tm; 1",
-                "TypeJ; last; tm; 10",
-                "TypeK; override; tm; 1"
+                "TypeJ; last; tm; 10"
             ]);
             var map = conf.GetMap().Single();
             map.SetBoard(new TestBoard(null, "0", "CAL 1,old,values 10,old,values"));
 
             var entries = map.BoardSettings.Calibration!.Split(' ');
-            Assert.AreEqual(11, entries.Length);
-            Assert.AreEqual("1,0.0000412760,0.0000407300", entries[1]);
-            Assert.AreEqual("2,0.0000412760,0.0000407300", entries[2]);
-            Assert.AreEqual("10,0.0000579530,0.0000521360", entries[10]);
+            Assert.AreEqual(3, entries.Length);
+            Assert.AreEqual("1,0.0000579530,0.0000521360", entries[1]);
+            Assert.AreEqual("10,0.0000579530,0.0000521360", entries[2]);
         }
 
         [TestMethod]
