@@ -57,6 +57,7 @@ namespace CA_DataUploaderLib
 
         public string Title => nameof(ServerUploader);
         public bool IsEnabled { get; }
+        public event EventHandler<VectorDescription>? UploadDescriptionCreated;
 
         public ServerUploader(IIOconf ioconf, CommandHandler cmd)
         {
@@ -82,6 +83,7 @@ namespace CA_DataUploaderLib
             {
                 var fieldUploadMap = desc._items.Select(v => v.Upload).ToArray();
                 var uploadDescription = new VectorDescription(desc._items.Where(v => v.Upload).ToList(), desc.Hardware, desc.Software) { IOconf = _ioconf.GetRawFile() };
+                UploadDescriptionCreated?.Invoke(this, uploadDescription);
                 _desc = (fieldUploadMap, uploadDescription);
             }
         }
@@ -426,13 +428,15 @@ namespace CA_DataUploaderLib
             return [.. SignInfo.GetSignature(buffer), .. memory.ToArray()];
         }
 
-        private byte[] GetSignedVectorDescription(VectorDescription vectorDescription)
+        private byte[] GetSignedVectorDescription(VectorDescription vectorDescription) =>
+            SignAndCompress(SerializeVectorDescription(vectorDescription));
+
+        internal static byte[] SerializeVectorDescription(VectorDescription vectorDescription)
         {
             var xmlserializer = new XmlSerializer(typeof(VectorDescription));
             using var msXml = new MemoryStream();
             xmlserializer.Serialize(msXml, vectorDescription);
-            var buffer = msXml.ToArray();
-            return SignAndCompress(buffer);
+            return msXml.ToArray();
         }
 
         private byte[] GetSignedVectors(IReadOnlyList<DataVector> vectors)

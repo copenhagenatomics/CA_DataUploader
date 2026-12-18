@@ -12,6 +12,8 @@ namespace CA_DataUploaderLib
         public string Hardware;
         public string Software;
         public string IOconf;
+        public byte[]? ScxmlGzip;
+        public byte[]? ScxmlIdsGzip;
         public int Length { get { return _items.Count; } }
 
         public VectorDescription() 
