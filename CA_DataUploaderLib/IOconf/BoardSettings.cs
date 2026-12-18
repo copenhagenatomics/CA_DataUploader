@@ -22,6 +22,41 @@ namespace CA_DataUploaderLib.IOconf
         public string? Calibration { get; set; }
         public bool SkipCalibrationWhenHeaderIsMissing { get; set; } = false;
 
+        internal static Dictionary<string, string>? ParseCalibrationPorts(string calibration)
+        {
+            var entries = calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (entries.Length == 0 || entries[0] != "CAL")
+                return null;
+
+            var ports = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var entry in entries.Skip(1))
+            {
+                var separator = entry.IndexOf(',');
+                if (separator <= 0 || !int.TryParse(entry[..separator], out var port) || port <= 0 ||
+                    !ports.TryAdd(entry[..separator], entry))
+                    throw new FormatException($"Cannot track invalid or duplicate calibration entry '{entry}'");
+            }
+            if (ports.Count == 0)
+                throw new FormatException("Cannot track calibration without port entries");
+            return ports;
+        }
+
+        internal static string? MergeConfirmedCalibration(string? previousCalibration, IReadOnlyDictionary<string, string> confirmed, out HashSet<string> unreported)
+        {
+            unreported = new HashSet<string>(confirmed.Keys, StringComparer.Ordinal);
+            var previous = previousCalibration?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (previous is not { Length: > 1 } || previous[0] != "CAL")
+                return null;
+
+            for (int i = 1; i < previous.Length; i++)
+            {
+                var port = previous[i].Split(',')[0];
+                if (unreported.Remove(port))
+                    previous[i] = confirmed[port];
+            }
+            return string.Join(' ', previous);
+        }
+
         ///<remarks>index is 0 based</remarks>
         public void SetCalibrationAtIndex(string defaultCalibration, char value, int index)
         {

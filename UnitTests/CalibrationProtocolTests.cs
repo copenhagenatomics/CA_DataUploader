@@ -394,6 +394,45 @@ namespace UnitTests
         }
 
         [TestMethod]
+        public async Task CurrentBoardReportsPartiallyConfirmedCalibration()
+        {
+            var connection = new TestConnection {
+                Calibration = "CAL 1,old,opaque 2,other,opaque 3,previous,opaque",
+                Response = "CAL 1 success\nCAL 2 failed\nCAL 3 success\nCAL w success\n"
+            };
+            var (mapper, _, _, logger, _) = await Detect("Current; sensor; tm; 1; 100", connection);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            CollectionAssert.AreEqual(new[] { "Serial", "CAL 1,20.000000,0 2,60.000000,0 3,60.000000,0", "CAL w" }, connection.Writes);
+            Assert.AreEqual("CAL 1,20.000000,0 2,other,opaque 3,60.000000,0", board.UpdatedCalibration);
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("CAL 2 failed"))), Times.Once);
+            Assert.AreEqual("CAL w success", await board.SafeReadLine(CancellationToken.None));
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        [DataRow("CAL", "without port entries")]
+        [DataRow("CAL 1,old 1,new", "invalid or duplicate calibration entry '1,new'")]
+        [DataRow("CAL 0,value", "invalid or duplicate calibration entry '0,value'")]
+        public void InvalidPortCalibrationIsRejected(string calibration, string expected)
+        {
+            var error = Assert.Throws<FormatException>(() => BoardSettings.ParseCalibrationPorts(calibration));
+            StringAssert.Contains(error.Message, expected);
+        }
+
+        [TestMethod]
+        public void GenericCalibrationPortParsingAndPartialMergePreserveOpaqueValues()
+        {
+            var ports = BoardSettings.ParseCalibrationPorts("CAL 1,0.2,3 2,1.67 3,23.68,2.0,1.1")!;
+            var confirmed = new Dictionary<string, string> { ["1"] = ports["1"], ["3"] = ports["3"], ["4"] = "4,extra" };
+            var merged = BoardSettings.MergeConfirmedCalibration("CAL 1,old 2,unchanged 3,previous", confirmed, out var unreported);
+            Assert.AreEqual("CAL 1,0.2,3 2,unchanged 3,23.68,2.0,1.1", merged);
+            CollectionAssert.AreEquivalent(new[] { "4" }, unreported.ToArray());
+            Assert.AreEqual(3, confirmed.Count);
+            Assert.IsNull(BoardSettings.MergeConfirmedCalibration("unrecognized", confirmed, out _));
+            Assert.IsNull(BoardSettings.ParseCalibrationPorts("other command"));
+        }
+
+        [TestMethod]
         [DataRow("TypeJ; sensor; tm; 1")]
         [DataRow("TypeB; sensor; tm; 1")]
         public async Task MissingCalibrationHeaderDisconnectsBoard(string row)

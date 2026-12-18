@@ -161,26 +161,19 @@ namespace CA_DataUploaderLib
 
         private async Task WaitForCalibrationResponses(string calibration)
         {
-            var requested = calibration.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (requested.Length == 0 || requested[0] != "CAL")
+            Dictionary<string, string>? pending;
+            try
             {
-                UpdatedCalibration = calibration;
+                pending = BoardSettings.ParseCalibrationPorts(calibration);
+            }
+            catch (FormatException ex)
+            {
+                dependencies.LogError(LogID.A, $"{ex.Message} - {ToShortDescription()}");
                 return;
             }
-            var pending = new Dictionary<string, string>(StringComparer.Ordinal);
-            foreach (var entry in requested.Skip(1))
+            if (pending == null)
             {
-                var separator = entry.IndexOf(',');
-                if (separator <= 0 || !int.TryParse(entry[..separator], out var port) || port <= 0 ||
-                    !pending.TryAdd(entry[..separator], entry))
-                {
-                    dependencies.LogError(LogID.A, $"Cannot track invalid or duplicate calibration entry '{entry}' - {ToShortDescription()}");
-                    return;
-                }
-            }
-            if (pending.Count == 0)
-            {
-                dependencies.LogError(LogID.A, $"Cannot track calibration without port entries - {ToShortDescription()}");
+                UpdatedCalibration = calibration;
                 return;
             }
             var requestedCount = pending.Count;
@@ -217,21 +210,15 @@ namespace CA_DataUploaderLib
                 UpdatedCalibration = calibration;
             else if (succeeded.Count > 0)
             {
-                var previous = UpdatedCalibration?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (previous is not { Length: > 1 } || previous[0] != "CAL")
+                var merged = BoardSettings.MergeConfirmedCalibration(UpdatedCalibration, succeeded, out var unreported);
+                if (merged == null)
                 {
                     dependencies.LogError(LogID.A, $"Cannot report partially confirmed calibration without per-port calibration header - {ToShortDescription()}");
                     return;
                 }
-                for (int i = 1; i < previous.Length; i++)
-                {
-                    var port = previous[i].Split(',')[0];
-                    if (succeeded.Remove(port, out var replacement))
-                        previous[i] = replacement;
-                }
-                UpdatedCalibration = string.Join(' ', previous);
-                if (succeeded.Count > 0)
-                    dependencies.LogError(LogID.A, $"Cannot report confirmed calibration for ports absent from the previous header: {string.Join(", ", succeeded.Keys)} - {ToShortDescription()}");
+                UpdatedCalibration = merged;
+                if (unreported.Count > 0)
+                    dependencies.LogError(LogID.A, $"Cannot report confirmed calibration for ports absent from the previous header: {string.Join(", ", unreported)} - {ToShortDescription()}");
             }
         }
 
