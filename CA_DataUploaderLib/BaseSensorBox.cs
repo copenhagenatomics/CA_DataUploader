@@ -481,9 +481,9 @@ namespace CA_DataUploaderLib
             while (!token.IsCancellationRequested) // we only stop reading if a disconnect/timeout is detected or the process is being stopped
             {
                 var line = await TryReadLineWithStallDetection(board, boxName, timeBetweenReads, token);
-                board.CheckCalibrationWriteTimeout();
                 if (line == default)
                 {
+                    board.CheckCalibrationWriteTimeout();
                     multilineMessageReceiver.LogPossibleIncompleteMessage();
                     if (highResolutionMode)
                         await highResolutionWriter.Value.StopAsync(token); 
@@ -492,7 +492,9 @@ namespace CA_DataUploaderLib
 
                 try
                 {
-                    if (board.HandleCalibrationResponse(line))
+                    var calibrationResponse = board.HandleCalibrationResponse(line);
+                    board.CheckCalibrationWriteTimeout();
+                    if (calibrationResponse)
                         continue;
                     if (multilineMessageReceiver.HandleLine(line))
                         continue;
@@ -625,9 +627,9 @@ namespace CA_DataUploaderLib
             var lostSensorAttempts = 100;
             var delayBetweenAttempts = TimeSpan.FromSeconds(board.ConfigSettings.SecondsBetweenReopens);
             var (reconnected, reconnectResponse) = await board.SafeReopen(token);
-            board.CheckCalibrationWriteTimeout();
             while (!reconnected)
             {
+                board.CheckCalibrationWriteTimeout();
                 _boardsState.SetDisconnectedState(boxName);
                 if (ExactSensorAttemptsCheck(ref lostSensorAttempts))
                 { // we run this once when there has been 100 attempts
@@ -640,10 +642,8 @@ namespace CA_DataUploaderLib
                     reconnectTask = _reconnectTasks[boxName].Task;
                 await Task.WhenAny(reconnectTask, Task.Delay(delayBetweenAttempts, _cmd.Time, token));
                 token.ThrowIfCancellationRequested();
-                board.CheckCalibrationWriteTimeout();
                 _boardsState.SetAttemptingReconnectState(boxName);
                 (reconnected, reconnectResponse) = await board.SafeReopen(token);
-                board.CheckCalibrationWriteTimeout();
             }
 
             _boardsState.SetConnectedState(boxName);

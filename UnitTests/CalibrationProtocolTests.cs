@@ -157,6 +157,106 @@ namespace UnitTests
         }
 
         [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ReadLoopHandlesFlashConfirmationBeforeCheckingDeadline(bool reconnect)
+        {
+            var time = new FakeTimeProvider();
+            var connection = new TestConnection { Response = "CAL 1 success\n", ReopenResponse = "CAL w success\nunexpected\n" };
+            var (mapper, conf, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            board.ConfigSettings.MaxMillisecondsWithoutNewValues = 20000;
+            board.StartCalibrationWriteCheck();
+            if (reconnect)
+            {
+                var reopen = board.SafeReopen(CancellationToken.None);
+                time.Advance(TimeSpan.FromMilliseconds(500));
+                Assert.IsTrue((await reopen).Item1);
+            }
+            else
+                connection.Write("CAL w success\nunexpected\n");
+            time.Advance(TimeSpan.FromSeconds(6));
+
+            var processed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            logger.Setup(l => l.LogInfo(LogID.B, It.Is<string>(s => s.Contains("Unexpected board response")), It.IsAny<string?>()))
+                .Callback(() => processed.TrySetResult());
+            using var cmd = new CommandHandler(conf, runCommandLoop: false, time: time, logger: logger.Object);
+            var box = new BaseSensorBox(cmd, "temperature", conf.GetTemp());
+            using var stop = new CancellationTokenSource();
+            var run = box.Run(stop.Token);
+            try
+            {
+                await processed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                logger.Verify(l => l.LogInfo(LogID.A, It.Is<string>(s => s.Contains("Calibration completed")), It.IsAny<string?>()), Times.Once);
+                logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
+            }
+            finally
+            {
+                stop.Cancel();
+                await run.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        [TestMethod]
+        [DataRow(false)]
+        [DataRow(true)]
+        public async Task ReadLoopReportsMissingFlashConfirmation(bool readTimesOut)
+        {
+            var time = new FakeTimeProvider();
+            var connection = new TestConnection { Response = "CAL 1 success\n" };
+            var (mapper, conf, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            board.ConfigSettings.MaxMillisecondsWithoutNewValues = readTimesOut ? 6000 : 20000;
+            var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            logger.Setup(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))))
+                .Callback(() => reported.TrySetResult());
+            using var cmd = new CommandHandler(conf, runCommandLoop: false, time: time, logger: logger.Object);
+            var box = new BaseSensorBox(cmd, "temperature", conf.GetTemp());
+            using var stop = new CancellationTokenSource();
+            var run = box.Run(stop.Token);
+            try
+            {
+                time.Advance(TimeSpan.FromSeconds(6));
+                if (!readTimesOut)
+                    connection.Write("unexpected\n");
+                await reported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Once);
+            }
+            finally
+            {
+                stop.Cancel();
+                await run.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        [TestMethod]
+        public async Task FailedReconnectAttemptsReportMissingFlashConfirmation()
+        {
+            var connection = new TestConnection { Response = "CAL 1 success\n", FailReopen = true };
+            var (mapper, conf, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            board.ConfigSettings.MaxMillisecondsWithoutNewValues = 100;
+            board.ConfigSettings.SecondsBetweenReopens = 1;
+            var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            logger.Setup(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))))
+                .Callback(() => reported.TrySetResult());
+            using var cmd = new CommandHandler(conf, runCommandLoop: false, logger: logger.Object);
+            var box = new BaseSensorBox(cmd, "temperature", conf.GetTemp());
+            using var stop = new CancellationTokenSource();
+            var run = box.Run(stop.Token);
+            try
+            {
+                await reported.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Once);
+            }
+            finally
+            {
+                stop.Cancel();
+                await run.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+        }
+
+        [TestMethod]
         public async Task DelayedNormalReadingDoesNotCauseFalseFlashTimeout()
         {
             var time = new FakeTimeProvider();
