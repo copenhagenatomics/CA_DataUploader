@@ -57,10 +57,8 @@ namespace CA_DataUploaderLib
         private readonly IConnection port;
         private readonly Dependencies dependencies;
         private PipeReader? pipeReader;
-        private readonly object calibrationTimerLock = new();
-        private ITimer? calibrationWriteTimer;
-        private long calibrationTimerGeneration;
         private bool calibrationWritePending;
+        private long? calibrationWriteStartedAt;
         private HashSet<string>? timedOutCalibrationPorts;
         public delegate bool TryReadLineDelegate(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)]out string? line);
         private TryReadLineDelegate TryReadLine;
@@ -253,35 +251,19 @@ namespace CA_DataUploaderLib
             return false;
         }
 
-        internal void StartCalibrationWriteTimer()
+        internal void StartCalibrationWriteCheck()
         {
-            lock (calibrationTimerLock)
-            {
-                if (!calibrationWritePending || calibrationWriteTimer != null)
-                    return;
-                var generation = ++calibrationTimerGeneration;
-                calibrationWriteTimer = dependencies.TimeProvider.CreateTimer(_ =>
-                {
-                    lock (calibrationTimerLock)
-                    {
-                        if (calibrationWriteTimer == null || generation != calibrationTimerGeneration) return;
-                        calibrationWriteTimer.Dispose();
-                        calibrationWriteTimer = null;
-                        calibrationWritePending = false;
-                        dependencies.LogError(LogID.A, $"Timed out waiting for calibration flash write - {ToShortDescription()}");
-                    }
-                }, null, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
-            }
+            if (calibrationWritePending && calibrationWriteStartedAt == null)
+                calibrationWriteStartedAt = dependencies.TimeProvider.GetTimestamp();
         }
 
-        private void StopCalibrationWriteTimer()
+        internal void CheckCalibrationWriteTimeout()
         {
-            lock (calibrationTimerLock)
+            if (calibrationWritePending && calibrationWriteStartedAt is long startedAt &&
+                dependencies.TimeProvider.GetElapsedTime(startedAt) >= TimeSpan.FromSeconds(5))
             {
-                calibrationTimerGeneration++;
                 calibrationWritePending = false;
-                calibrationWriteTimer?.Dispose();
-                calibrationWriteTimer = null;
+                dependencies.LogError(LogID.A, $"Timed out waiting for calibration flash write - {ToShortDescription()}");
             }
         }
 
@@ -293,7 +275,7 @@ namespace CA_DataUploaderLib
             {
                 if (port == "w")
                 {
-                    StopCalibrationWriteTimer();
+                    calibrationWritePending = false;
                     LogCalibrationResult(success ? "Calibration completed" : "Calibration flash write failed", success);
                 }
                 else if (timedOutCalibrationPorts?.Remove(port) == true)
@@ -315,7 +297,6 @@ namespace CA_DataUploaderLib
 
         public async Task SafeClose(CancellationToken token)
         {
-            StopCalibrationWriteTimer();
             using var _ = await _reconnectionLock.AcquireWriterLock(token);
             if (pipeReader != null)
                 await pipeReader.CompleteAsync();
@@ -341,7 +322,6 @@ namespace CA_DataUploaderLib
         /// </remarks>
         public async Task<(bool, string)> SafeReopen(CancellationToken token)
         {
-            StopCalibrationWriteTimer();
             string reconnectedLine;
             try
             {

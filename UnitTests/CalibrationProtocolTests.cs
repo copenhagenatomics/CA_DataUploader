@@ -131,8 +131,13 @@ namespace UnitTests
             var connection = new TestConnection { Response = "CAL 1 success\n" };
             var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
             var board = (MCUBoard)mapper.McuBoards.Single();
-            board.StartCalibrationWriteTimer();
-            time.Advance(TimeSpan.FromSeconds(5));
+            board.StartCalibrationWriteCheck();
+            time.Advance(TimeSpan.FromSeconds(4));
+            board.CheckCalibrationWriteTimeout();
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
+            time.Advance(TimeSpan.FromSeconds(2));
+            board.CheckCalibrationWriteTimeout();
+            board.CheckCalibrationWriteTimeout();
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Once);
             await board.SafeClose(CancellationToken.None);
         }
@@ -143,9 +148,10 @@ namespace UnitTests
             var time = new FakeTimeProvider();
             var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", time: time);
             var board = (MCUBoard)mapper.McuBoards.Single();
-            board.StartCalibrationWriteTimer();
+            board.StartCalibrationWriteCheck();
             Assert.IsTrue(board.HandleCalibrationResponse(await board.SafeReadLine(CancellationToken.None)));
             time.Advance(TimeSpan.FromSeconds(5));
+            board.CheckCalibrationWriteTimeout();
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
             await board.SafeClose(CancellationToken.None);
         }
@@ -160,11 +166,12 @@ namespace UnitTests
 
             time.Advance(TimeSpan.FromMinutes(1));
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
-            board.StartCalibrationWriteTimer();
+            board.StartCalibrationWriteCheck();
             Assert.AreEqual("1,2", await board.SafeReadLine(CancellationToken.None));
             Assert.IsTrue(board.HandleCalibrationResponse(await board.SafeReadLine(CancellationToken.None)));
             Assert.AreEqual("3,4", await board.SafeReadLine(CancellationToken.None));
             time.Advance(TimeSpan.FromSeconds(5));
+            board.CheckCalibrationWriteTimeout();
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
             await board.SafeClose(CancellationToken.None);
         }
@@ -177,9 +184,69 @@ namespace UnitTests
             var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
             var board = (MCUBoard)mapper.McuBoards.Single();
 
-            board.StartCalibrationWriteTimer();
+            board.StartCalibrationWriteCheck();
             time.Advance(TimeSpan.FromSeconds(5));
+            board.CheckCalibrationWriteTimeout();
             logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task ReconnectKeepsPendingFlashCheckAndAcceptsConfirmation()
+        {
+            var time = new FakeTimeProvider();
+            var connection = new TestConnection { Response = "CAL 1 success\n", ReopenResponse = "CAL w success\n" };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            board.StartCalibrationWriteCheck();
+
+            var reopen = board.SafeReopen(CancellationToken.None);
+            time.Advance(TimeSpan.FromMilliseconds(500));
+            Assert.IsTrue((await reopen).Item1);
+            board.StartCalibrationWriteCheck();
+            Assert.IsTrue(board.HandleCalibrationResponse(await board.SafeReadLine(CancellationToken.None)));
+            time.Advance(TimeSpan.FromSeconds(6));
+            board.CheckCalibrationWriteTimeout();
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Never);
+            logger.Verify(l => l.LogInfo(LogID.A, It.Is<string>(s => s.Contains("Calibration completed")), It.IsAny<string?>()), Times.Once);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task ReconnectDoesNotResetPendingFlashDeadline()
+        {
+            var time = new FakeTimeProvider();
+            var connection = new TestConnection { Response = "CAL 1 success\n", ReopenResponse = "1,2\n" };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            board.StartCalibrationWriteCheck();
+            time.Advance(TimeSpan.FromSeconds(4));
+
+            var reopen = board.SafeReopen(CancellationToken.None);
+            time.Advance(TimeSpan.FromMilliseconds(500));
+            Assert.IsTrue((await reopen).Item1);
+            board.StartCalibrationWriteCheck();
+            time.Advance(TimeSpan.FromMilliseconds(500));
+            board.CheckCalibrationWriteTimeout();
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Once);
+            await board.SafeClose(CancellationToken.None);
+        }
+
+        [TestMethod]
+        public async Task FailedReconnectDoesNotCancelPendingFlashCheck()
+        {
+            var time = new FakeTimeProvider();
+            var connection = new TestConnection { Response = "CAL 1 success\n", FailReopen = true };
+            var (mapper, _, _, logger, _) = await Detect("TypeJ; sensor; tm; 1", connection, time);
+            var board = (MCUBoard)mapper.McuBoards.Single();
+            board.StartCalibrationWriteCheck();
+
+            var reopen = board.SafeReopen(CancellationToken.None);
+            time.Advance(TimeSpan.FromMilliseconds(500));
+            Assert.IsFalse((await reopen).Item1);
+            time.Advance(TimeSpan.FromSeconds(5));
+            board.CheckCalibrationWriteTimeout();
+            logger.Verify(l => l.LogError(LogID.A, It.Is<string>(s => s.Contains("Timed out waiting for calibration flash write"))), Times.Once);
             await board.SafeClose(CancellationToken.None);
         }
 
@@ -269,15 +336,30 @@ namespace UnitTests
 
         private sealed class TestConnection : MCUBoard.IConnection
         {
-            private readonly Pipe pipe = new();
+            private Pipe pipe = new();
+            private bool opened;
             public List<string> Writes { get; } = [];
             public string CompileDate { get; init; } = "2026-11-02";
             public string? Calibration { get; init; } = "CAL 1,0,0,3";
             public string Response { get; init; } = "CAL 1 success\nCAL w success\n1,2\n";
+            public string ReopenResponse { get; init; } = "1,2\n";
+            public bool FailReopen { get; init; }
             public int ReadTimeout { get; set; }
             public bool IsOpen { get; private set; }
             public int BaudRate => 115200;
-            public Task Open(CancellationToken token) { IsOpen = true; return Task.CompletedTask; }
+            public Task Open(CancellationToken token)
+            {
+                if (opened && FailReopen)
+                    throw new InvalidOperationException("Reopen failed");
+                IsOpen = true;
+                if (opened)
+                {
+                    pipe = new Pipe();
+                    Write(ReopenResponse);
+                }
+                opened = true;
+                return Task.CompletedTask;
+            }
             public void Close() => IsOpen = false;
             public PipeReader GetPipeReader() => pipe.Reader;
             public void WriteLine(string msg)
