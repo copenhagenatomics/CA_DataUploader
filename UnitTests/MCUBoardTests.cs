@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using CA_DataUploaderLib;
+using CA_DataUploaderLib.IOconf;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
@@ -16,6 +17,16 @@ namespace UnitTests
     [TestClass]
     public class MCUBoardTests
     {
+        [TestMethod]
+        [DataRow("2026-11-01", false)]
+        [DataRow("2026-11-02", true)]
+        [DataRow("2027-01-01", true)]
+        [DataRow("2026-11-2", false)]
+        [DataRow("02/11/2026", false)]
+        [DataRow(null, false)]
+        public void CalibrationResponseSupportRequiresExactCompileDate(string? date, bool supported) =>
+            Assert.AreEqual(supported, new BoardSettings().SupportsCalibrationResponses(date));
+
         [TestMethod]
         public async Task Processes4SingleValueLines()
         {//note the memorystream used in this test in reality simulates reading already read data before a disconnect,

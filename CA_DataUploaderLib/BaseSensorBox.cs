@@ -464,6 +464,7 @@ namespace CA_DataUploaderLib
         ///<returns><c>false</c> if a board disconnect was detected</returns>
         private async Task ReadSensors(MCUBoard board, string boxName, SensorSample.InputBased[] targetSamples, CancellationToken token)
         {
+            board.StartCalibrationWriteCheck();
             var lastValidReadTime = _cmd.Time.GetTimestamp();
             // we need to allow some extra time to avoid too aggressive reporting of boards not giving data, no particular reason for it being 50%.
             var timeBetweenReads = TimeSpan.FromMilliseconds(board.ConfigSettings.MillisecondsBetweenReads * 1.5);
@@ -482,6 +483,7 @@ namespace CA_DataUploaderLib
                 var line = await TryReadLineWithStallDetection(board, boxName, timeBetweenReads, token);
                 if (line == default)
                 {
+                    board.CheckCalibrationWriteTimeout();
                     multilineMessageReceiver.LogPossibleIncompleteMessage();
                     if (highResolutionMode)
                         await highResolutionWriter.Value.StopAsync(token); 
@@ -490,6 +492,10 @@ namespace CA_DataUploaderLib
 
                 try
                 {
+                    var calibrationResponse = board.HandleCalibrationResponse(line);
+                    board.CheckCalibrationWriteTimeout();
+                    if (calibrationResponse)
+                        continue;
                     if (multilineMessageReceiver.HandleLine(line))
                         continue;
 
@@ -623,6 +629,7 @@ namespace CA_DataUploaderLib
             var (reconnected, reconnectResponse) = await board.SafeReopen(token);
             while (!reconnected)
             {
+                board.CheckCalibrationWriteTimeout();
                 _boardsState.SetDisconnectedState(boxName);
                 if (ExactSensorAttemptsCheck(ref lostSensorAttempts))
                 { // we run this once when there has been 100 attempts

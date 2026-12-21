@@ -13,8 +13,6 @@ namespace CA_DataUploaderLib.IOconf
             ("Map", (r, l) => new IOconfMap(r, l)),
             ("Math", (r, l) => new IOconfMath(r, l)),
             ("Alert", (r, l) => new IOconfAlert(r, l)),
-            (IOconfTemp.TypeKName, IOconfTemp.NewTypeK),
-            (IOconfTemp.TypeJName, IOconfTemp.NewTypeJ),
             ("Heater", (r, l) => new IOconfHeater(r, l)),
             ("Oven", (r, l) => new IOconfOven(r, l)),
             ("OvenArea", (r, l) => new IOconfOvenArea(r, l)),

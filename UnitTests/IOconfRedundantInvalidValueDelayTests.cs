@@ -152,6 +152,7 @@ namespace UnitTests
         {
             var loader = new IOconfLoader();
             Redundancy.RegisterSystemExtensions(loader);
+            ThermocoupleBox.RegisterSystemExtensions(loader);
 
             var rows = new List<string>
             {
