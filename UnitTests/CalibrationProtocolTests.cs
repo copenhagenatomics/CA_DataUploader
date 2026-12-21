@@ -412,24 +412,38 @@ namespace UnitTests
         [TestMethod]
         [DataRow("CAL", "without port entries")]
         [DataRow("CAL 1,old 1,new", "invalid or duplicate calibration entry '1,new'")]
+        [DataRow("CAL 1,old 01,new", "invalid or duplicate calibration entry '01,new'")]
         [DataRow("CAL 0,value", "invalid or duplicate calibration entry '0,value'")]
         public void InvalidPortCalibrationIsRejected(string calibration, string expected)
         {
-            var error = Assert.Throws<FormatException>(() => BoardSettings.ParseCalibrationPorts(calibration));
+            var error = Assert.Throws<FormatException>(() => BoardSettings.Default.ParseCalibrationEntries(calibration));
             StringAssert.Contains(error.Message, expected);
         }
 
         [TestMethod]
         public void GenericCalibrationPortParsingAndPartialMergePreserveOpaqueValues()
         {
-            var ports = BoardSettings.ParseCalibrationPorts("CAL 1,0.2,3 2,1.67 3,23.68,2.0,1.1")!;
-            var confirmed = new Dictionary<string, string> { ["1"] = ports["1"], ["3"] = ports["3"], ["4"] = "4,extra" };
-            var merged = BoardSettings.MergeConfirmedCalibration("CAL 1,old 2,unchanged 3,previous", confirmed, out var unreported);
+            var ports = BoardSettings.Default.ParseCalibrationEntries("CAL 1,0.2,3 2,1.67 3,23.68,2.0,1.1")!;
+            var confirmed = new Dictionary<int, string> { [1] = ports[1], [3] = ports[3], [4] = "4,extra" };
+            var merged = BoardSettings.Default.MergeConfirmedCalibration("CAL 1,old 2,unchanged 3,previous", confirmed, out var unreported);
             Assert.AreEqual("CAL 1,0.2,3 2,unchanged 3,23.68,2.0,1.1", merged);
-            CollectionAssert.AreEquivalent(new[] { "4" }, unreported.ToArray());
+            CollectionAssert.AreEquivalent(new[] { 4 }, unreported.ToArray());
             Assert.AreEqual(3, confirmed.Count);
-            Assert.IsNull(BoardSettings.MergeConfirmedCalibration("unrecognized", confirmed, out _));
-            Assert.IsNull(BoardSettings.ParseCalibrationPorts("other command"));
+            Assert.IsNull(BoardSettings.Default.MergeConfirmedCalibration("unrecognized", confirmed, out _));
+            Assert.IsNull(BoardSettings.Default.ParseCalibrationEntries("other command"));
+        }
+
+        [TestMethod]
+        public void BoardSettingsCanCustomizeCalibrationProtocol()
+        {
+            var settings = new CustomCalibrationSettings();
+            Assert.AreEqual("SAVE", settings.CalibrationSaveCommand);
+            Assert.AreEqual(TimeSpan.FromMilliseconds(123), settings.CalibrationResponseTimeout);
+            Assert.AreEqual(TimeSpan.FromSeconds(7), settings.CalibrationSaveTimeout);
+            Assert.IsTrue(settings.SupportsCalibrationResponses(null));
+            Assert.IsTrue(settings.TryParseCalibrationResponse("ACK 7 ok", out var response));
+            Assert.AreEqual(7, response.Port);
+            Assert.IsTrue(response.Success);
         }
 
         [TestMethod]
@@ -510,6 +524,25 @@ namespace UnitTests
                     Write(Response);
             }
             public void Write(string text) => pipe.Writer.WriteAsync(Encoding.ASCII.GetBytes(text)).AsTask().GetAwaiter().GetResult();
+        }
+
+        private sealed class CustomCalibrationSettings : BoardSettings
+        {
+            internal override string CalibrationSaveCommand => "SAVE";
+            internal override TimeSpan CalibrationResponseTimeout => TimeSpan.FromMilliseconds(123);
+            internal override TimeSpan CalibrationSaveTimeout => TimeSpan.FromSeconds(7);
+            internal override bool SupportsCalibrationResponses(string? compileDate) => true;
+            internal override bool TryParseCalibrationResponse(string line, out CalibrationResponse response)
+            {
+                var parts = line.Split(' ');
+                if (parts.Length == 3 && parts[0] == "ACK" && int.TryParse(parts[1], out var port))
+                {
+                    response = new CalibrationResponse(port, parts[2] == "ok");
+                    return true;
+                }
+                response = default;
+                return false;
+            }
         }
     }
 }

@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using CA_DataUploaderLib;
+using CA_DataUploaderLib.IOconf;
 using Microsoft.Extensions.Time.Testing;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
@@ -24,7 +25,7 @@ namespace UnitTests
         [DataRow("02/11/2026", false)]
         [DataRow(null, false)]
         public void CalibrationResponseSupportRequiresExactCompileDate(string? date, bool supported) =>
-            Assert.AreEqual(supported, MCUBoard.SupportsCalibrationResponses(date));
+            Assert.AreEqual(supported, new BoardSettings().SupportsCalibrationResponses(date));
 
         [TestMethod]
         public async Task Processes4SingleValueLines()

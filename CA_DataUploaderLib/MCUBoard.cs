@@ -59,7 +59,7 @@ namespace CA_DataUploaderLib
         private PipeReader? pipeReader;
         private bool calibrationWritePending;
         private long? calibrationWriteStartedAt;
-        private HashSet<string>? timedOutCalibrationPorts;
+        private HashSet<int>? timedOutCalibrationPorts;
         public delegate bool TryReadLineDelegate(ref ReadOnlySequence<byte> buffer, [NotNullWhen(true)]out string? line);
         private TryReadLineDelegate TryReadLine;
         private static readonly string[] _newLineCharacters = ["\r\n", "\r", "\n"];
@@ -144,10 +144,12 @@ namespace CA_DataUploaderLib
             var calibrationMessage = $"Starting board calibration update from '{Calibration}' to '{newCalibration}'";
             dependencies.LogInfo(LogID.A, $"{calibrationMessage} - {ToShortDescription()}");
             await SafeWriteLine(newCalibration, CancellationToken.None);
-            await SafeWriteLine("CAL w", CancellationToken.None);
-            if (SupportsCalibrationResponses(SoftwareCompileDate))
+            var calibrationSaveCommand = configSettings.CalibrationSaveCommand;
+            if (calibrationSaveCommand != null)
+                await SafeWriteLine(calibrationSaveCommand, CancellationToken.None);
+            if (configSettings.SupportsCalibrationResponses(SoftwareCompileDate))
             {
-                calibrationWritePending = true;
+                calibrationWritePending = calibrationSaveCommand != null;
                 await WaitForCalibrationResponses(newCalibration);
             }
             else
@@ -155,16 +157,12 @@ namespace CA_DataUploaderLib
             return calibrationMessage;
         }
 
-        internal static bool SupportsCalibrationResponses(string? compileDate) =>
-            DateTime.TryParseExact(compileDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
-            && date >= new DateTime(2026, 11, 2);
-
         private async Task WaitForCalibrationResponses(string calibration)
         {
-            Dictionary<string, string>? pending;
+            Dictionary<int, string>? pending;
             try
             {
-                pending = BoardSettings.ParseCalibrationPorts(calibration);
+                pending = ConfigSettings.ParseCalibrationEntries(calibration);
             }
             catch (FormatException ex)
             {
@@ -177,18 +175,19 @@ namespace CA_DataUploaderLib
                 return;
             }
             var requestedCount = pending.Count;
-            var succeeded = new Dictionary<string, string>(StringComparer.Ordinal);
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500), dependencies.TimeProvider);
+            var succeeded = new Dictionary<int, string>();
+            using var timeout = new CancellationTokenSource(ConfigSettings.CalibrationResponseTimeout, dependencies.TimeProvider);
             try
             {
                 while (pending.Count > 0)
                 {
                     var line = await SafeReadLine(timeout.Token);
-                    if (TryParseCalibrationResponse(line, out var port, out var success) && port != "w" && pending.Remove(port, out var entry))
+                    if (ConfigSettings.TryParseCalibrationResponse(line, out var response) &&
+                        response.Port is int port && pending.Remove(port, out var entry))
                     {
-                        if (success)
+                        if (response.Success)
                             succeeded.Add(port, entry);
-                        LogCalibrationResult(line, success);
+                        LogCalibrationResult(line, response.Success);
                     }
                     else if (HandleCalibrationResponse(line))
                         continue;
@@ -198,19 +197,19 @@ namespace CA_DataUploaderLib
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
-                timedOutCalibrationPorts = pending.Keys.ToHashSet(StringComparer.Ordinal);
+                timedOutCalibrationPorts = pending.Keys.ToHashSet();
                 dependencies.LogError(LogID.A, $"Timed out waiting for calibration responses for ports {string.Join(", ", pending.Keys)} - {ToShortDescription()}");
             }
             ReportConfirmedCalibration(calibration, requestedCount, succeeded);
         }
 
-        private void ReportConfirmedCalibration(string calibration, int requestedCount, Dictionary<string, string> succeeded)
+        private void ReportConfirmedCalibration(string calibration, int requestedCount, Dictionary<int, string> succeeded)
         {
             if (succeeded.Count == requestedCount)
                 UpdatedCalibration = calibration;
             else if (succeeded.Count > 0)
             {
-                var merged = BoardSettings.MergeConfirmedCalibration(UpdatedCalibration, succeeded, out var unreported);
+                var merged = ConfigSettings.MergeConfirmedCalibration(UpdatedCalibration, succeeded, out var unreported);
                 if (merged == null)
                 {
                     dependencies.LogError(LogID.A, $"Cannot report partially confirmed calibration without per-port calibration header - {ToShortDescription()}");
@@ -222,22 +221,6 @@ namespace CA_DataUploaderLib
             }
         }
 
-        private static bool TryParseCalibrationResponse(string line, out string port, out bool success)
-        {
-            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (parts.Length == 3 && parts[0] == "CAL" &&
-                (parts[1] == "w" || int.TryParse(parts[1], out _)) &&
-                (parts[2] == "success" || parts[2] == "failed"))
-            {
-                port = parts[1];
-                success = parts[2] == "success";
-                return true;
-            }
-            port = "";
-            success = false;
-            return false;
-        }
-
         internal void StartCalibrationWriteCheck()
         {
             if (calibrationWritePending && calibrationWriteStartedAt == null)
@@ -247,7 +230,7 @@ namespace CA_DataUploaderLib
         internal void CheckCalibrationWriteTimeout()
         {
             if (calibrationWritePending && calibrationWriteStartedAt is long startedAt &&
-                dependencies.TimeProvider.GetElapsedTime(startedAt) >= TimeSpan.FromSeconds(5))
+                dependencies.TimeProvider.GetElapsedTime(startedAt) >= ConfigSettings.CalibrationSaveTimeout)
             {
                 calibrationWritePending = false;
                 dependencies.LogError(LogID.A, $"Timed out waiting for calibration flash write - {ToShortDescription()}");
@@ -256,19 +239,19 @@ namespace CA_DataUploaderLib
 
         internal bool HandleCalibrationResponse(string line)
         {
-            if (!TryParseCalibrationResponse(line, out var port, out var success))
+            if (!ConfigSettings.TryParseCalibrationResponse(line, out var response))
                 return false;
-            if (SupportsCalibrationResponses(SoftwareCompileDate))
+            if (ConfigSettings.SupportsCalibrationResponses(SoftwareCompileDate))
             {
-                if (port == "w")
+                if (!response.Port.HasValue)
                 {
                     calibrationWritePending = false;
-                    LogCalibrationResult(success ? "Calibration completed" : "Calibration flash write failed", success);
+                    LogCalibrationResult(response.Success ? "Calibration completed" : "Calibration flash write failed", response.Success);
                 }
-                else if (timedOutCalibrationPorts?.Remove(port) == true)
+                else if (timedOutCalibrationPorts?.Remove(response.Port.Value) == true)
                     dependencies.LogError(LogID.A, $"Calibration response '{line}' arrived after the detection wait; reported calibration was not updated - {ToShortDescription()}");
                 else
-                    LogCalibrationResult(line, success);
+                    LogCalibrationResult(line, response.Success);
             }
             return true;
         }
